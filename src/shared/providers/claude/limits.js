@@ -1321,10 +1321,10 @@ async function resolveClaudeOauthIdentity(credentials, deps = {}) {
   if (fresh) return fresh.identity;
   const stale = claudeCachedIdentity(fingerprint, deps, { allowStale: true });
   try {
-    const identity = claudeOauthAccountIdentity(
-      await callClaudeProfile(credentials.accessToken, deps)
-    );
-    return cacheClaudeIdentity(fingerprint, { identity }, deps).identity;
+    const profile = await callClaudeProfile(credentials.accessToken, deps);
+    const identity = claudeOauthAccountIdentity(profile);
+    const oauthOrganization = String(profile?.organization?.uuid || profile?.organization?.id || profile?.organization_uuid || '').trim();
+    return cacheClaudeIdentity(fingerprint, { identity, oauthOrganization }, deps).identity;
   } catch (error) {
     if (stale) return stale.identity;
     if (error?.code === 'CLAUDE_IDENTITY_UNAVAILABLE') throw error;
@@ -1497,14 +1497,14 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
   const platform = deps.platform || process.platform;
   const webCookie = claudeWebCookie(deps.env || process.env, options);
   if (webCookie) return fetchClaudeWebLimits(webCookie, deps, options);
-  let oauthIdentity = null;
+  let cached;
   try {
     let credentials = await readClaudeCredentials(deps).catch(limitStage('credentials'));
-    oauthIdentity = claudeCachedIdentity(
+    cached = claudeCachedIdentity(
       claudeOauthIdentityFingerprint(credentials),
       deps,
       { allowStale: true }
-    )?.identity || null;
+    );
 
     // Proactive refresh only on non-darwin: mac uses delegated (spawning Claude Code)
     // which is expensive; CodexBar's design likewise refreshes reactively, not on expiry.
@@ -1528,6 +1528,7 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
       usage = await callClaudeUsage(credentials.accessToken, deps);
     }
 
+    let oauthIdentity;
     try {
       oauthIdentity = await resolveClaudeOauthIdentity(credentials, deps);
     } catch (error) {
@@ -1552,19 +1553,19 @@ async function fetchClaudeLimits(options = {}, deps = {}) {
     if (error?.code === 'CLAUDE_IDENTITY_UNAVAILABLE') throw error;
     if (options.claudeCliFallbackEnabled === false || !shouldTryClaudeCliFallback(error)) throw error;
     try {
-      if (!await isClaudeCliAuthenticated(deps)) throw error;
+      const auth = await claudeCliAuthStatus(deps);
+      if (!auth) throw error;
       const text = await runClaudeUsageCli(deps);
       const provider = mapClaudeCliUsageToProvider(text, {
         updatedAt: nowIso(nowMs),
         now: new Date(nowMs)
       });
-      if (!oauthIdentity) return provider;
-      return {
-        ...provider,
-        accountKey: oauthIdentity.accountKey,
-        accountEmail: oauthIdentity.accountEmail,
-        accountName: oauthIdentity.accountName
-      };
+      const cliIdentity = await claudeCliAccountIdentity(auth, provider, deps);
+      if (cliIdentity) return normalizeLimitProvider({ ...provider, ...cliIdentity });
+      if (!cached?.identity || (auth.orgId && auth.orgId !== cached.oauthOrganization)
+        || [auth.email, provider.accountEmail].some(email =>
+          email && String(email).trim().toLowerCase() !== cached.identity.accountEmail)) return provider;
+      return normalizeLimitProvider({ ...provider, ...cached.identity });
     } catch (fallbackError) {
       // The OAuth error stays the published one; the CLI's own failure is
       // otherwise invisible, and it is the half a Windows report needs.
@@ -2252,19 +2253,54 @@ function runClaudeAuthStatus(deps = {}) {
   );
 }
 
-async function isClaudeCliAuthenticated(deps = {}) {
+async function claudeCliAuthStatus(deps) {
   if (typeof deps.isClaudeCliAuthenticated === 'function') {
-    return await deps.isClaudeCliAuthenticated() === true;
+    return await deps.isClaudeCliAuthenticated() === true ? { loggedIn: true } : null;
   }
   try {
     const clean = stripAnsiCodes(await runClaudeAuthStatus(deps)).trim();
     const start = clean.indexOf('{');
     const end = clean.lastIndexOf('}');
-    if (start === -1 || end < start) return false;
+    if (start === -1 || end < start) return null;
     const status = JSON.parse(clean.slice(start, end + 1));
-    return status?.loggedIn === true;
+    return status?.loggedIn === true ? status : null;
   } catch (_) {
-    return false;
+    return null;
+  }
+}
+
+async function isClaudeCliAuthenticated(deps = {}) {
+  return Boolean(await claudeCliAuthStatus(deps));
+}
+
+// Printed /usage often has no identity. Match the active login to the local
+// profile before using the same account + organization key as OAuth and Web.
+// Never infer an account from matching percentages, plan names or reset times.
+async function claudeCliAccountIdentity(auth, provider, deps) {
+  if (auth.authMethod !== 'claude.ai' || typeof auth.email !== 'string' || typeof auth.orgId !== 'string') return null;
+  const email = auth.email.trim().toLowerCase();
+  const organization = auth.orgId.trim();
+  if (!email || !organization || (provider.accountEmail && provider.accountEmail !== email)) return null;
+  const env = deps.env || process.env;
+  const home = env.HOME || os.homedir();
+  const config = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+  if (!path.isAbsolute(config)) return null;
+  if (auth.configDirectory && path.resolve(String(auth.configDirectory)) !== path.resolve(config)) return null;
+  try {
+    const file = path.join(env.CLAUDE_CONFIG_DIR || home, '.claude.json');
+    const profile = (await readJsonFile(file, deps))?.oauthAccount;
+    if (!profile?.accountUuid?.trim() || profile.organizationUuid !== organization
+      || profile.emailAddress?.trim().toLowerCase() !== email) return null;
+    return {
+      ...claudeOauthAccountIdentity({
+        account: { uuid: profile.accountUuid, email, display_name: profile.displayName },
+        organization: { uuid: organization }
+      }),
+      accountLabel: provider.accountLabel || claudePlanLabelFromParts(auth.subscriptionType)
+    };
+  } catch (_) {
+    // A missing, changing or unreadable local profile cannot invalidate usage.
+    return null;
   }
 }
 

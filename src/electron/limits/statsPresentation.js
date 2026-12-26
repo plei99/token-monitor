@@ -1,6 +1,6 @@
 'use strict';
 
-const { aggregateLimits, projectLimitPlanLabels } = require('../../shared/limits/core');
+const { aggregateLimits, isProviderStale, projectLimitPlanLabels } = require('../../shared/limits/core');
 const { DEFAULT_STALE_AFTER_MS } = require('../../shared/syncUploadInterval');
 const { normalizeAntigravityQuotaSource, antigravityQuotaSourceAllows } = require('../../shared/providers/antigravity/quotaSource');
 
@@ -201,8 +201,48 @@ function projectQuotaSources(stats, options) {
   };
 }
 
+// The Hub selects one winner per account. A CLI winner may lack the weekly
+// reset instant, scoped quotas and reset grants reported on another device.
+// Use only fresh observations of this exact account, never the usage values
+// themselves as an identity signal. Keep wire records and history unchanged.
+function projectClaudeCliDetails(stats, options) {
+  const providers = stats?.limits?.providers;
+  if (!Array.isArray(stats?.devices) || !Array.isArray(providers)) return stats;
+  const now = projectionNowMs(stats, options);
+  const threshold = projectionStaleAfterMs(stats);
+  let visible = providers;
+  for (const [index, cli] of providers.entries()) {
+    if (cli?.provider !== 'claude' || cli.source !== 'cli' || cli.stale || !cli.accountKey || cli.status !== 'ok') continue;
+    let detail;
+    for (const device of stats.devices) {
+      for (const row of device?.limits?.providers || []) {
+        if (row.provider !== 'claude' || row.accountKey !== cli.accountKey || row.status !== 'ok'
+          || !['oauth', 'web'].includes(row.source) || !row.updatedAt || row.stale
+          || isProviderStale(row, device.limits, device, threshold, now)) continue;
+        if (!detail || row.updatedAt > detail.updatedAt) detail = row;
+      }
+    }
+    if (!detail) continue;
+    const windows = [...(cli.windows || [])];
+    for (const extra of detail.windows || []) {
+      if (extra.resetsAt && Date.parse(extra.resetsAt) <= now) continue;
+      const i = windows.findIndex(w => w.kind === extra.kind && (w.label || '') === (extra.label || '') && w.metric === extra.metric);
+      if (i < 0) windows.push(extra);
+      else if (!windows[i].resetsAt && extra.resetsAt) windows[i] = { ...windows[i], resetsAt: extra.resetsAt, resetDescription: '' };
+    }
+    if (visible === providers) visible = [...providers];
+    visible[index] = {
+      ...cli, windows,
+      accountLabel: cli.accountLabel || detail.accountLabel,
+      resetCredits: cli.resetCredits || detail.resetCredits
+    };
+  }
+  return visible === providers ? stats : { ...stats, limits: { ...stats.limits, providers: visible } };
+}
+
 function projectLimitStatsForDisplay(stats, options = {}) {
-  return projectLimitPlanLabels(projectQuotaSources(stats, options), options.accountPresentation);
+  const projected = projectClaudeCliDetails(projectQuotaSources(stats, options), options);
+  return projectLimitPlanLabels(projected, options.accountPresentation);
 }
 
 module.exports = {

@@ -87,6 +87,10 @@ The desktop **Allow Claude CLI fallback** setting defaults on. Turning it off pr
 
 An identity-resolution failure after successful OAuth quota is not allowed to fall through and mint a differently keyed CLI row. The limits runtime retains the previous stable account instead.
 
+For CLI fallback, match the active Claude login's email and organization from the existing `auth status --json` probe against `oauthAccount` in the local `.claude.json`. A confirmed account UUID and organization UUID give the CLI observation the same portable key as OAuth. An unverified profile cannot supply identity. An old anonymous CLI key is retired after a successful full provider refresh. Matching quota levels or reset dates alone never identify an account.
+
+The desktop keeps the freshest account observation and supplements a CLI winner with missing windows, reset timestamps and grants from a fresh OAuth or Web reading with the same key. Device records remain unchanged.
+
 ### CLI probe isolation
 
 CLI `/usage` prefers print mode on recognized stable releases at or above `2.1.178`, a conservative compatibility gate. Older, prerelease or unknown versions use the original path: PTY on macOS/Linux, direct `/usage` with stdin closed on Windows. Ordinary version/print failures or output without parseable session or all-model weekly quota fall back once. Every attempt revalidates its cwd; unsafe-directory/pin failures, rejected required flags, overflow, cancellation or cleanup failure stop without fallback. Timed-out or cancelled print processes must finish cleanup before fallback starts. Cleanup covers ordinary POSIX process-group descendants and Windows `.cmd` trees, but not deliberately daemonized descendants. Delegated macOS `/status` remains PTY-based: printed quota may be cached and does not prove an OAuth refresh.

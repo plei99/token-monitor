@@ -686,3 +686,32 @@ test('Electron routes cached stats through the presentation projection', () => {
   assert.doesNotMatch(renderer, /function displayLimitProvider\(/);
   assert.match(renderer, /!\['local', 'presentation', 'read'\]\.includes\(payload\.data\?\.reason\)/);
 });
+
+test('a newer Claude CLI quota keeps fresh scoped limits and grants for the same account', () => {
+  const cli = { provider: 'claude', accountKey: 'shared', status: 'ok', source: 'cli', updatedAt,
+    windows: [{ kind: 'session', usedPercent: 59 }, { kind: 'weekly', usedPercent: 15, resetDescription: 'resets tomorrow' }] };
+  const oauth = { ...cli, source: 'oauth', updatedAt: '2026-08-09T08:00:00.000Z', accountLabel: 'Max',
+    windows: [
+      { kind: 'weekly', usedPercent: 12, resetsAt: '2026-08-11T12:30:00.000Z' },
+      { kind: 'weekly', label: 'Fable', usedPercent: 0 }
+    ],
+    resetCredits: { remaining: 2 } };
+  const snapshot = row => ({ updatedAt, limits: { providers: [cli] },
+    devices: [{ deviceId: 'mini', limits: { providers: [row] } }] });
+  const stats = snapshot(oauth);
+  const projected = projectLimitStatsForDisplay(stats);
+  const [visible] = projected.limits.providers;
+  assert.equal(projected.limits.providers.length, 1);
+  assert.equal(visible.windows[1].usedPercent, 15);
+  assert.equal(visible.windows[1].resetsAt, oauth.windows[0].resetsAt);
+  assert.equal(visible.windows[1].resetDescription, '');
+  assert.equal(visible.windows[2].label, 'Fable');
+  assert.equal(visible.resetCredits.remaining, 2);
+  assert.equal(visible.accountLabel, 'Max');
+  assert.equal(cli.windows.length, 2);
+  assert.equal(projected.devices, stats.devices);
+  for (const mismatch of [{ accountKey: 'other' }, { status: 'unavailable' }, { updatedAt: '2026-08-05T08:00:00.000Z' }]) {
+    const different = snapshot({ ...oauth, ...mismatch });
+    assert.equal(projectLimitStatsForDisplay(different), different);
+  }
+});
