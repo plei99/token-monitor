@@ -1,0 +1,365 @@
+namespace kelvin.accounts
+
+@derive(std.Json)
+priv struct Reading {
+    kind: str
+    label: Option<str>
+    remainingPercent: Option<f64>
+    usedPercent: Option<f64>
+    resetsAt: Option<i64>
+    metric: Option<str>
+    remaining: Option<f64>
+    currency: Option<str>
+}
+
+@derive(std.Json)
+priv struct Balance {
+    amount: Option<f64>
+    currency: Option<str>
+}
+
+@derive(std.Json)
+priv struct Observation {
+    provider: str
+    accountKey: Option<str>
+    status: str
+    source: Option<str>
+    planLabel: Option<str>
+    plan: Option<str>
+    balance: Option<Balance>
+    balanceUsd: Option<f64>
+    updatedAt: i64
+    windows: Vec<Reading> = []
+}
+
+@derive(Copy, std.Json)
+priv struct Sample {
+    time: i64
+    left: f64
+}
+
+@derive(std.Json)
+priv struct Quota {
+    name: str
+    left: f64
+    reset: i64
+    samples: Vec<Sample>
+}
+
+@derive(std.Json)
+priv struct Account {
+    id: str
+    name: str
+    plan: str
+    balance: Option<str> = .None
+    updated: i64
+    windows: Vec<Quota>
+}
+
+@derive(std.Json)
+priv struct Batch {
+    providers: Vec<Observation>
+    previous: Vec<Account>
+    now: i64
+}
+
+test "Optional windows decode without a reset time" {
+    let r = std.json.decode<Reading>(r#"{"kind":"weekly","remainingPercent":95,"extra":true}"#)?
+    assert r.kind == "weekly"
+    assert r.label.is_none()
+    assert (r.remainingPercent ?? 0.0) == 95.0
+}
+
+priv fn provider_name(provider: str) -> str {
+    match provider {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "antigravity" => "Antigravity",
+        "hermes" => "Hermes",
+        "kimi" => "Kimi",
+        "copilot" => "GitHub Copilot",
+        "deepseek" => "DeepSeek",
+        "zai" => "Z.ai",
+        "gemini" => "Gemini",
+        "mimo" => "MiMo",
+        "openrouter" => "OpenRouter",
+        _ => ""
+    }
+}
+
+priv fn window_name(r: Reading) -> str {
+    if r.label is .Some(label) && !label.is_empty() { return label.clone() }
+    match r.kind {
+        "session" => "Session",
+        "daily" => "Daily",
+        "weekly" => "Weekly",
+        "monthly" => "Monthly",
+        _ => r.kind.clone()
+    }
+}
+
+// Credit balances never enter the percentage chart. Keep the original
+// currency even when the provider also returns a converted USD field.
+priv fn money(amount: f64, currency: str) -> Option<str> {
+    if amount < -1e12 || amount > 1e12 { return .None }
+    let symbol = match currency {
+        "USD" => r"$",
+        "CNY" => "¥",
+        _ => return .None
+    }
+    let magnitude = if amount < 0.0 { -amount } else { amount }
+    let cents = (magnitude * 100.0 + 0.5).to_i64()
+    let text = if cents > 0 && amount < 0.0 { "-" } else { "" }
+    text.push(symbol)
+    std.text.push_i64(mut text, cents / 100)
+    text.push(if cents % 100 < 10 { ".0" } else { "." })
+    std.text.push_i64(mut text, cents % 100)
+    .Some(text)
+}
+
+priv fn credit_balance(obs: Observation) -> Option<str> {
+    if obs.balance is .Some(b) && b.amount is .Some(amount) && b.currency is .Some(currency) {
+        if money(amount, currency) is .Some(value) { return .Some(value) }
+    }
+    for reading in obs.windows {
+        if reading.metric is .Some("credits") && reading.remaining is .Some(amount) && reading.currency is .Some(currency) {
+            if money(amount, currency) is .Some(value) { return .Some(value) }
+        }
+    }
+    if obs.balanceUsd is .Some(amount) { return money(amount, "USD") }
+    .None
+}
+
+priv fn percent(r: Reading) -> Option<f64> {
+    if r.metric is .Some("credits") { return .None }
+    if r.remainingPercent is .Some(pct) { return .Some(std.num.clamp(pct, 0.0, 100.0)) }
+    if r.usedPercent is .Some(used) { return .Some(std.num.clamp(100.0 - used, 0.0, 100.0)) }
+    .None
+}
+
+// Keep one observation per interval, plus the latest reading. A small change
+// in reset precision between CLI and API readings does not start a new cycle.
+priv fn history(previous: Vec<Account>, id: str, name: str, reset: i64, at: i64, left: f64) -> Vec<Sample> {
+    let samples: Vec<Sample> = []
+    for account in previous {
+        if account.id != id { continue }
+        for old in account.windows {
+            if old.name != name { continue }
+            if old.reset > 0 && old.reset <= at { continue }
+            if old.reset > 0 && reset > 0 && (old.reset - reset > 90 || reset - old.reset > 90) { continue }
+            let bucket: i64 = if name == "Session" || name.contains("5-hour") { 120 } else { 3600 }
+            let last: i64 = 0
+            for point in old.samples {
+                if point.time <= 0 || point.time >= at || point.time <= last { continue }
+                if point.left < 0.0 || point.left > 100.0 { continue }
+                if at - point.time > 31 * 86400 { continue }
+                if point.time / bucket != last / bucket || samples.is_empty() {
+                    samples.push(point)
+                    last = point.time
+                }
+            }
+            break
+        }
+        break
+    }
+    samples.push(Sample { time: at, left })
+    if samples.len() > 192 { return samples.slice(samples.len() - 192, samples.len()) }
+    samples
+}
+
+priv fn richer(o: Observation) -> i64 {
+    if o.source is .Some("oauth") || o.source is .Some("web") { 1 } else { 0 }
+}
+
+priv fn merge(mut account: Account, obs: Observation, previous: Vec<Account>, now: i64) {
+    if account.updated - obs.updatedAt > 3600 { return }
+    if account.balance.is_none() { account.balance = credit_balance(obs) }
+    if account.plan.is_empty() {
+        if obs.planLabel is .Some(plan) { account.plan = plan.clone() }
+        if account.plan.is_empty() && obs.plan is .Some(plan) { account.plan = plan.clone() }
+    }
+    for reading in obs.windows {
+        let .Some(left) = percent(reading) else { continue }
+        let reset = reading.resetsAt ?? 0
+        // Some CLI dates omit the year. Treat an impossible session deadline
+        // as unknown so a same-account API reading can supply the real one.
+        if reading.kind == "session" && reset > 0 && reset - obs.updatedAt > 86400 { reset = 0 }
+        if reset > 0 && reset <= now { continue }
+        let name = window_name(reading)
+        if name.is_empty() { continue }
+        let exists = for window in mut account.windows {
+            if window.name != name { continue }
+            if window.reset == 0 && reset > 0 { window.reset = reset }
+            break true
+        } else { false }
+        if !exists {
+            let samples = history(previous, account.id, name, reset, obs.updatedAt, left)
+            account.windows.push(Quota { name, left, reset: std.num.max(reset, 0), samples })
+        }
+    }
+}
+
+priv fn priority(name: str) -> i64 {
+    match name {
+        "Claude" => 0,
+        "Codex" => 1,
+        _ => 2
+    }
+}
+
+// The host verifies account and organization before promoting an anonymous
+// CLI observation. Neither a matching plan nor identical usage proves identity.
+priv fn project(mut batch: Batch) -> Vec<Account> {
+    let result: Vec<Account> = []
+    let seen: Set<str> = Set.new()
+    batch.providers.sort_by { a, b =>
+        if a.updatedAt != b.updatedAt { b.updatedAt.cmp(a.updatedAt) }
+        else { richer(b).cmp(richer(a)) }
+    }
+    for primary in batch.providers {
+        if primary.status != "ok" || primary.updatedAt <= 0 { continue }
+        let name = provider_name(primary.provider)
+        if name.is_empty() { continue }
+        let .Some(key) = primary.accountKey.clone() else { continue }
+        if key.trim().is_empty() { continue }
+        let id = "${primary.provider}:$key"
+        if !seen.insert(id.clone()) { continue }
+        let account = Account { id, name, plan: "", updated: primary.updatedAt, windows: [] }
+        for obs in batch.providers {
+            if obs.status != "ok" || obs.updatedAt <= 0 || obs.provider != primary.provider { continue }
+            if obs.accountKey is .Some(other) && other == key {
+                merge(mut account, obs, batch.previous, batch.now)
+            }
+        }
+        if !account.windows.is_empty() || account.balance.is_some() { result.push(move account) }
+    }
+    result.sort_by { a, b =>
+        if priority(a.name) == priority(b.name) { a.id.cmp(b.id) }
+        else { priority(a.name).cmp(priority(b.name)) }
+    }
+    result
+}
+
+@export("kelvin_accounts")
+pub fn kelvin_accounts(input: [u8], mut out: [u8]) -> u64 {
+    let batch = std.json.decode_bytes<Batch>(input) catch { std.json.Bad { .. } => return 0 }
+    let result = project(mut batch)
+    let payload = std.json.encode(result)
+    if payload.len() > out.len() { return 0 }
+    for i in 0..payload.len() { out[i] = payload.byte(i) }
+    payload.len()
+}
+
+test "Recent CLI and OAuth observations retain Fable and plan" {
+    let batch = std.json.decode<Batch>("""
+        {"now":1000,"previous":[],"providers":[
+            {"provider":"claude","status":"ok","source":"oauth","accountKey":"A",
+             "planLabel":"Max","updatedAt":800,"windows":[
+                 {"kind":"weekly","usedPercent":15,"resetsAt":1234},
+                 {"kind":"weekly","label":"Fable","remainingPercent":100}]},
+            {"provider":"claude","status":"ok","source":"cli","accountKey":"A",
+             "updatedAt":990,"windows":[{"kind":"weekly","usedPercent":17}]}
+        ]}
+        """)?
+    let result = project(mut batch)
+    assert result.len() == 1
+    assert result[0].plan == "Max"
+    assert result[0].windows.len() == 2
+    assert result[0].windows[0].reset == 1234
+    assert result[0].windows[0].left == 83.0
+    assert result[0].windows[1].name == "Fable"
+}
+
+test "Identical percentages cannot collapse distinct accounts or providers" {
+    let batch = std.json.decode<Batch>("""
+        {"now":1000,"previous":[],"providers":[
+            {"provider":"codex","accountKey":"A","updatedAt":998,"status":"ok",
+             "windows":[{"kind":"weekly","usedPercent":15}]},
+            {"provider":"claude","accountKey":"B","updatedAt":998,"status":"ok",
+             "windows":[{"kind":"weekly","usedPercent":15}]},
+            {"provider":"claude","accountKey":"A","updatedAt":995,"status":"ok",
+             "windows":[{"kind":"weekly","usedPercent":15}]},
+            {"provider":"claude","accountKey":"A","updatedAt":999,"status":"unavailable","windows":[]}
+        ]}
+        """)?
+    let result = project(mut batch)
+    assert result.len() == 3
+    assert result[0].id == "claude:A"
+    assert result[1].id == "claude:B"
+    assert result[2].id == "codex:A"
+    assert result[0].updated == 995
+}
+
+test "Named windows survive and expired or credit readings stay out" {
+    let batch = std.json.decode<Batch>("""
+        {"now":1000,"previous":[],"providers":[
+            {"provider":"antigravity","accountKey":"G","updatedAt":900,"status":"ok","windows":[
+                {"kind":"weekly","label":"Pro weekly","remainingPercent":92.7,"resetsAt":null},
+                {"kind":"weekly","label":"Flash weekly","usedPercent":39},
+                {"kind":"session","remainingPercent":89,"resetsAt":999},
+                {"kind":"billing","metric":"credits","remainingPercent":77}]}
+        ]}
+        """)?
+    let result = project(mut batch)
+    assert result.len() == 1
+    assert result[0].windows.len() == 2
+    assert result[0].windows[0].name == "Pro weekly"
+    assert result[0].windows[0].reset == 0
+    assert result[0].windows[1].name == "Flash weekly"
+}
+
+test "History stays with its own account and resets at a new cycle" {
+    let previous: Vec<Account> = std.json.decode("""
+        [{"id":"claude:A","name":"Claude","plan":"Max","updated":7000,
+          "windows":[{"name":"Session","left":57,"reset":8000,
+            "samples":[{"time":6500,"left":85},{"time":7000,"left":57}]}]}]
+        """)?
+    let points = history(previous, "claude:A", "Session", 8010, 7200, 51.0)
+    assert points.len() == 3
+    assert points[0].left == 85.0
+    assert points[2].left == 51.0
+    assert history(previous, "claude:A", "Session", 10500, 8050, 99.0).len() == 1
+    assert history(previous, "claude:B", "Session", 8000, 7100, 99.0).len() == 1
+}
+
+test "Monetary-only and mixed accounts keep their native credit balance" {
+    let batch = std.json.decode<Batch>("""
+        {"now":1000,"previous":[],"providers":[
+            {"provider":"zai","accountKey":"Z","updatedAt":900,"status":"ok",
+             "balance":{"amount":12,"currency":"CNY"},"balanceUsd":1.72,
+             "windows":[{"kind":"weekly","usedPercent":15}]},
+            {"provider":"deepseek","accountKey":"D","updatedAt":900,"status":"ok",
+             "windows":[{"kind":"billing","metric":"credits","currency":"USD",
+                         "remaining":12.03,"remainingPercent":30}]},
+            {"provider":"openrouter","accountKey":"O","updatedAt":900,"status":"ok",
+             "balanceUsd":0.0,"windows":[]}
+        ]}
+        """)?
+    let accounts = project(mut batch)
+    assert accounts.len() == 3
+    assert accounts[0].balance is .Some(r"$12.03")
+    assert accounts[0].windows.is_empty()
+    assert accounts[1].balance is .Some(r"$0.00")
+    assert accounts[2].balance is .Some("¥12.00")
+    assert accounts[2].windows.len() == 1
+    assert money(-0.25, "USD") is .Some(r"-$0.25")
+    assert money(12.0, "XXX").is_none()
+}
+
+test "An implausible CLI session reset can be filled by a valid API deadline" {
+    let batch = std.json.decode<Batch>("""
+        {"now":1000,"previous":[],"providers":[
+            {"provider":"claude","accountKey":"A","updatedAt":950,"status":"ok","source":"cli",
+             "windows":[{"kind":"session","usedPercent":32,"resetsAt":31537000}]},
+            {"provider":"claude","accountKey":"A","updatedAt":900,"status":"ok","source":"oauth",
+             "windows":[{"kind":"session","usedPercent":25,"resetsAt":1300}]},
+            {"provider":"claude","accountKey":"B","updatedAt":990,"status":"ok","source":"cli",
+             "windows":[{"kind":"session","usedPercent":40,"resetsAt":31537000}]}
+        ]}
+        """)?
+    let accounts = project(mut batch)
+    assert accounts[0].windows[0].reset == 1300
+    assert accounts[0].windows[0].left == 68.0
+    assert accounts[1].windows[0].reset == 0
+}

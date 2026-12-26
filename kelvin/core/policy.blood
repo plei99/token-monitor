@@ -1,0 +1,69 @@
+namespace kelvin
+
+// Read old and new wire formats. The scanner emits flattened periods, while
+// the Hub nests them. Untracked clients are retained separately by the Hub.
+priv fn period_value(record: std.json.Cursor, period: str, client: str) -> i64 fails { std.json.Bad } {
+    let periods = record.opt_field("periods")? ?? record
+    let .Some(entry) = periods.opt_field(period)? else { return 0 }
+    let .Some(clients) = entry.opt_field("clients")? else { return 0 }
+    let .Some(value) = clients.opt_field(client)? else { return 0 }
+    value.as_i64()?
+}
+
+priv fn calendar(record: std.json.Cursor, period: str) -> str fails { std.json.Bad } {
+    let .Some(windows) = record.opt_field("periodWindows")? else { return "" }
+    let .Some(window) = windows.opt_field(period)? else { return "" }
+    window.str_or("key", "")?
+}
+
+priv fn allow_upload(input: [u8]) -> bool fails { std.json.Bad } {
+    let obj = std.json.Cursor.new(input)
+    let old = obj.field("previous")?
+    let new = obj.field("scan")?
+    let id = new.field("deviceId")?.as_str()?
+    if id.trim().is_empty() || old.str_or("deviceId", id)? != id { return false }
+    let day = calendar(old, "today")? == calendar(new, "today")?
+    let month = calendar(old, "month")? == calendar(new, "month")?
+    let tracked = new.field("trackedClients")?
+    let accepted: Set<str> = Set.new()
+    loop {
+        let .Some(item) = tracked.next_elem()? else { break }
+        let client = item.as_str()?
+        if supports(client) == 0 || !accepted.insert(client.clone()) { return false }
+        let before_day: i64 = if day { period_value(old, "today", client)? } else { 0 }
+        let before_month: i64 = if month { period_value(old, "month", client)? } else { 0 }
+        if accept_usage(period_value(old, "allTime", client)?, period_value(new, "allTime", client)?,
+                               before_day, period_value(new, "today", client)?,
+                               before_month, period_value(new, "month", client)?) == 0 {
+            return false
+        }
+    }
+    accepted.len() > 0
+}
+
+@export("kelvin_permits_upload")
+pub fn kelvin_permits_upload(input: [u8]) -> i32 {
+    if (allow_upload(input) ?? false) { 1 } else { 0 }
+}
+
+test "old inactive sources do not block a new scan, but partial scans cannot roll counters back" {
+    let prior = r#"{"deviceId":"test","periods":{"allTime":{"clients":{"pi":50,"codex":123}}}}"#
+    let good = r#"{"deviceId":"test","trackedClients":["pi"],"allTime":{"clients":{"pi":52}}}"#
+    let pair = "{\"previous\":$prior,\"scan\":$good}"
+    assert kelvin_permits_upload(pair) == 1
+    assert kelvin_permits_upload(pair.replace("52", "49")) == 0
+    assert kelvin_permits_upload(pair.replace("pi", "cursor")) == 0
+    assert kelvin_permits_upload("{}") == 0
+}
+
+test "a new day does not reset the monthly safeguard" {
+    let pair = """
+        {"previous":{"periodWindows":{"today":{"key":"1"},"month":{"key":"May"}},
+          "today":{"clients":{"pi":7}},"month":{"clients":{"pi":9}}},
+         "scan":{"deviceId":"one","periodWindows":{"today":{"key":"2"},"month":{"key":"May"}},
+          "trackedClients":["pi"],"today":{"clients":{"pi":2}},"month":{"clients":{"pi":11}},
+          "allTime":{"clients":{"pi":15}}}}
+        """
+    assert kelvin_permits_upload(pair) == 1
+    assert kelvin_permits_upload(pair.replace("11","8")) == 0
+}

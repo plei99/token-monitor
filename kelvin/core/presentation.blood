@@ -1,0 +1,184 @@
+namespace kelvin
+
+// The host supplies integral token counts, USD cents and durations in seconds.
+// Every display surface uses the same rounding and grouping rules.
+priv fn grouped_tokens(n: i64) -> str {
+    let digits = "$n"
+    let result = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { result.push(",") }
+        result.push(digits[i..i + 1])
+    }
+    result
+}
+
+priv fn compact_tokens(n: i64) -> str {
+    if n < 1000 { return "$n" }
+    let scale: i64 = 1000
+    let suffix: u64 = 0
+    // Round before choosing the suffix so the display never reads 1000K.
+    while suffix < 5 && n >= scale * 1000 - scale / 2 {
+        scale *= 1000
+        suffix += 1
+    }
+    let unit = ["K", "M", "B", "T", "P", "E"][suffix]
+    let precision: i64 = if n / scale < 10 { 100 } else if n / scale < 100 { 10 } else { 1 }
+    let step = scale / precision
+    let rounded = n / step + if n % step >= step / 2 { 1 } else { 0 }
+    let whole = rounded / precision
+    let part = rounded % precision
+    if part == 0 { return "$whole$unit" }
+    if precision == 10 { return "$whole.$part$unit" }
+    if part < 10 { return "$whole.0$part$unit" }
+    if part % 10 == 0 { return "$whole.${part / 10}$unit" }
+    "$whole.$part$unit"
+}
+
+priv fn display_usd(cents: i64) -> str {
+    let whole = grouped_tokens(cents / 100)
+    let fraction = cents % 100
+    let result = r"$"
+    result.push(whole)
+    result.push(if fraction < 10 { ".0" } else { "." })
+    std.text.push_i64(mut result, fraction)
+    result
+}
+
+priv fn duration_text(seconds: i64, age: bool) -> str {
+    if seconds < 60 {
+        if age { return "Just now" }
+        if seconds <= 0 { return "Now" }
+        return "<1m"
+    }
+    let mins = seconds / 60
+    let hours = mins / 60
+    let days = hours / 24
+    if age {
+        if days > 0 { return "${days}d ago" }
+        if hours > 0 { return "${hours}h ago" }
+        return "${mins}m ago"
+    }
+    if days > 0 {
+        if hours % 24 == 0 { return "${days}d" }
+        return "${days}d ${hours % 24}h"
+    }
+    if hours > 0 {
+        if mins % 60 == 0 { return "${hours}h" }
+        return "${hours}h ${mins % 60}m"
+    }
+    "${mins}m"
+}
+
+priv fn quota_label(code: i64) -> str {
+    match code {
+        0 => "Session",
+        1 => "Weekly",
+        2 => "Monthly",
+        3 => "Daily",
+        4 => "Fable",
+        _ => "Quota",
+    }
+}
+
+priv fn display_text(kind: i32, value: i64) -> str {
+    let n = std.num.max(value, 0)
+    match kind {
+        0 => grouped_tokens(n),
+        1 => compact_tokens(n),
+        2 => display_usd(n),
+        3 => duration_text(n, false),
+        4 => duration_text(n, true),
+        5 => "${std.num.min(n, 100)}% left",
+        6 => "Σ ${compact_tokens(n)}",
+        7 => quota_label(value),
+        _ => "",
+    }
+}
+
+// No C-string terminator. Return 0 and leave the destination untouched on overflow.
+@export("kelvin_format")
+pub fn kelvin_format(kind: i32, value: i64, mut out: [u8]) -> u64 {
+    let text = display_text(kind, value)
+    if text.len() > out.len() { return 0 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    text.len()
+}
+
+@export("kelvin_cycle_seconds")
+pub fn kelvin_cycle_seconds(label: [u8]) -> i64 {
+    let name = std.text.from_utf8_slice(label) ?? ""
+    match name {
+        "Session" | "5h" | "5-hour" => 18000,
+        "Daily" | "24h" => 86400,
+        "Weekly" | "Fable" | "7d" => 604800,
+        _ => 0,
+    }
+}
+
+// Invalid or empty domains have no visible fill, including NaN readings.
+@export("kelvin_fraction")
+pub fn kelvin_fraction(value: f64, maximum: f64) -> f64 {
+    if !(maximum > 0.0 && value > 0.0) { return 0.0 }
+    if value >= maximum { return 1.0 }
+    value / maximum
+}
+
+@export("kelvin_pace")
+pub fn kelvin_pace(now: i64, start: i64, end: i64) -> f64 {
+    if end <= start || now >= end { return 0.0 }
+    if now <= start { return 1.0 }
+    kelvin_fraction(end.to_f64() - now.to_f64(), end.to_f64() - start.to_f64())
+}
+
+test "token grouping and rollover preserve the leading digits" {
+    assert display_text(0, 1347228011) == "1,347,228,011"
+    assert display_text(0, 0) == "0"
+    assert display_text(1, 999) == "999"
+    assert display_text(1, 1001) == "1K"
+    assert display_text(1, 1049) == "1.05K"
+    assert display_text(1, 12500) == "12.5K"
+    assert display_text(1, 999500) == "1M"
+    assert display_text(6, 1347228011) == "Σ 1.35B"
+    assert display_text(1, std.i64.MAX) == "9.22E"
+}
+
+test "money and quota formatting" {
+    assert display_text(2, 100005) == r"$1,000.05"
+    assert display_text(2, 0) == r"$0.00"
+    assert display_text(2, 54724) == r"$547.24"
+    assert display_text(5, 112) == "100% left"
+    assert display_text(5, -4) == "0% left"
+    assert display_text(7, 1) == "Weekly"
+    assert display_text(7, 4) == "Fable"
+    assert kelvin_cycle_seconds("Fable") == 604800
+    assert kelvin_cycle_seconds("5h") == 18000
+    assert kelvin_cycle_seconds("Monthly") == 0
+}
+
+test "ages and resets use different semantics" {
+    assert display_text(3, 547200) == "6d 8h"
+    assert display_text(3, 3600) == "1h"
+    assert display_text(3, 3660) == "1h 1m"
+    assert display_text(3, 59) == "<1m"
+    assert display_text(3, -20) == "Now"
+    assert display_text(4, 59) == "Just now"
+    assert display_text(4, 180) == "3m ago"
+}
+
+test "usage bars and time axes are clamped independently" {
+    assert kelvin_fraction(42.0, 0.0) == 0.0
+    assert kelvin_fraction(101.0, 100.0) == 1.0
+    assert kelvin_fraction(-1.0, 100.0) == 0.0
+    assert kelvin_pace(100, 0, 400) == 0.75
+    assert kelvin_pace(0, 4, 4) == 0.0
+    assert kelvin_pace(4, 4, 40) == 1.0
+    assert kelvin_pace(41, 4, 40) == 0.0
+}
+
+test "host buffers are bounded, without partial UTF-8" {
+    let out: Vec<u8> = [77, 77]
+    assert kelvin_format(6, 12, mut out) == 0
+    assert out[0] == 77
+    assert kelvin_format(0, 42, mut out) == 2
+    assert std.text.from_utf8_slice(out)? == "42"
+}

@@ -1,0 +1,4 @@
+Package {
+    name: "kelvin"
+    ffi: Ffi { symbols: ["kelvin_*", "km_*"] }
+}

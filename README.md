@@ -1,12 +1,38 @@
-## Token Monitor · Kelvin
+# Kelvin for macOS
 
-This fork of [Token Monitor](https://github.com/Javis603/token-monitor) uses Figtree and Bricolage Grotesque, light and dark Kelvin palettes, and aligned quota meters. In quota history the solid line shows measured remaining quota. The dashed line shows the even pace that would use the full allowance by reset.
+Kelvin is the native macOS version of this [Token Monitor](https://github.com/Javis603/token-monitor) fork. It runs in the menu bar and shows a movable desktop widget. The app has no Dock icon or main window. It uses the system appearance, Figtree and Bricolage Grotesque.
 
-Desktop and agent collection cover Claude Code, Codex, OpenCode, Hermes Agent, Antigravity, Kimi, GitHub Copilot, Pi, ZCode and DeepSeek Harness. Gemini, MiMo and OpenRouter remain available as API quota sources. The [collection profile](src/shared/toolProfile.js) controls these choices. The Hub retains its full wire format for historical imports and mixed-version devices.
+Click **Σ** to see totals for the day, month or all time. Switch between quotas, tools and devices. Click a quota to see the solid blue line for measured allowance and the dashed amber line for the even pace to reset. Double-click the widget to open the menu. Right-click either surface to refresh, toggle the widget, change login behavior or quit.
 
-On Apple Silicon with Node 24, run `npm ci` and `npm run pack:kelvin` to create an ad-hoc signed build in `dist/mac-arm64`. Quit any running Token Monitor before opening this build. Both use the same settings and collector lock.
+## Build and try it
 
-The documentation and release links below describe upstream.
+Build on Apple Silicon with macOS 14 or later, Xcode, [Blood](https://blood-lang.org/) 0.0.19 on your path (or set `BLOOD` to the executable), Bash from Homebrew and Python 3 with `fonttools[woff]`. The build verifies the pinned native Tokscale helper against its SHA-256 digest and downloads it if missing. Node and Electron are unnecessary at runtime.
+
+```bash
+kelvin/build.sh
+dist/Kelvin.app/Contents/MacOS/Kelvin --inspect
+open dist/Kelvin.app --args --viewer
+```
+
+**Viewer mode** reads the configured Hub without scanning logs, taking the collector lock or uploading. It may check the local Claude sign-in to identify an anonymous CLI reading. The inspection command prints counts and exits without saving a snapshot. For a normal collector launch, quit the viewer and open `dist/Kelvin.app` without arguments. Quit any previous collector first if you want Kelvin to own collection. The SQLite lease permits only one writer.
+
+## Collection and sync
+
+Kelvin reads the existing settings and credentials under `~/Library/Application Support/Token Monitor`. It stores its own snapshot and refresh signal under `~/Library/Application Support/Token Monitor Kelvin`. The app supervises a separate daemon which polls the Hub, normally every 30 seconds, and scans local logs every two minutes. It checks counters against the last device record before posting. A disconnected Hub leaves the last published readings visible. The existing Hub and benchmark import jobs continue to run separately. TikZ-bench runs and judging remain separate sources.
+
+The [Blood core](kelvin/core) schedules the daemon, validates scanner reports and uploads, aggregates usage and costs, reconciles accounts, retains quota samples and computes chart values. Swift handles AppKit and SwiftUI, native credentials, provider requests, process supervision, storage and the optional WidgetKit extension. The daemon links Blood as a static library. Charts use native drawing.
+
+- Local log sources include Claude Code, Codex, OpenCode, Hermes Agent, Antigravity, Kimi, GitHub Copilot, Pi, ZCode and DeepSeek Harness. The configured client list selects which to scan.
+- Native quota collection covers Claude, Codex, Antigravity CLI, Kimi, DeepSeek, Z.ai and OpenRouter. Other quota readings depend on compatible clients on the Hub. The native collector publishes aggregate usage without generating session or project breakdowns.
+- The local Claude CLI account must match the signed-in profile and organization before it can use the OAuth account key. Quota percentages never identify an account. Compatible readings can supply additional windows such as Fable.
+
+The default ad-hoc build includes the draggable desktop widget while Kelvin is running. The separate small and medium WidgetKit gallery widgets require a signing identity and shared App Group. Set `KELVIN_SIGN_IDENTITY` and `KELVIN_TEAM_ID` to embed them. For a provisioned group, also set `KELVIN_APP_GROUP`, `KELVIN_HOST_PROFILE` and `KELVIN_WIDGET_PROFILE`. The extension receives only a reduced display snapshot.
+
+Run `kelvin/tests/run.sh` with the vendored scanner installed, or pass a local scanner path as the first argument. The suite uses isolated fixtures, a loopback Hub and Node for the original Hub merge test. It checks Blood, the compiled daemon, quotas, account identity, collection, offline recovery and widget privacy.
+
+## Legacy client and Hub
+
+The original Electron sources remain for compatibility. With Node 24, `npm ci` and `npm run pack:kelvin` build that client in `dist/mac-arm64`. The rest of this document describes upstream.
 
 ---
 

@@ -1,0 +1,110 @@
+namespace kelvin
+test "project local snapshot" {
+    let input = r#"[{"deviceId":"mac-mini","today":{"totalTokens":5,"costUsd":1.3,"clients":{"codex":5},"clientCosts":{"codex":1.3}},"month":{"totalTokens":11},"allTime":{"totalTokens":12}}]"#
+    let now = std.time.parse_rfc3339("2026-12-26T12:00:00Z")?
+    let json = usage_project(input, now)?
+    let periods: Vec<UsagePeriod> = std.json.decode(json)?
+    assert periods.len() == 3
+    assert periods[0].tokens == 5
+    assert periods[1].tokens == 11
+    assert periods[0].tools[0].name == "Codex"
+}
+
+test "project combined Hub records without retaining unrelated fields" {
+    let input = """
+    [
+        {
+            "deviceId": "a-mac-mini",
+            "periods": {
+                "today": {"totalTokens": 4, "costUsd": 0.5, "clients": {"claude": 4}, "clientCosts": {"claude": 0.5}},
+                "month": {"totalTokens": 12},
+                "allTime": {"totalTokens": 8200000000}
+            },
+            "limits": {"secret": "fixture-secret"}
+        },
+        {
+            "deviceId": "b-mac-mini",
+            "periods": {
+                "today": {"totalTokens": 3, "costUsd": 0.25, "clients": {"claude": 3}, "clientCosts": {"claude": 0.25}},
+                "month": {"totalTokens": 17},
+                "allTime": {"totalTokens": 9000000000}
+            }
+        },
+        {
+            "deviceId": "tikz-bench-runs",
+            "periods": {
+                "today": {"totalTokens": 19, "costUsd": 7, "clients": {"codex": 19}},
+                "month": {"totalTokens": 37},
+                "allTime": {"totalTokens": 10000000000}
+            }
+        },
+        {
+            "deviceId": "tikz-bench-judging",
+            "periods": {
+                "today": {"totalTokens": 7, "clients": {"kimi": 7}},
+                "month": {"totalTokens": 32},
+                "allTime": {"totalTokens": 400000000}
+            }
+        }
+    ]
+    """
+    let now = std.time.parse_rfc3339("2026-12-26T12:00:00Z")?
+    let json = usage_project(input, now)?
+    assert !json.contains("fixture-secret")
+    let periods: Vec<UsagePeriod> = std.json.decode(json)?
+    assert periods[0].tokens == 33
+    assert periods[0].cost == 7.75
+    assert periods[1].tokens == 98
+    assert periods[2].tokens == 27600000000
+    let day = periods[0]
+    assert day.devices.len() == 4
+    assert day.devices[0].name == "tikz-bench runs"
+    assert day.devices[1].name == "tikz-bench judging"
+    assert day.devices[2].name == "Mac mini"
+    assert day.devices[3].name == "Mac mini 2"
+    assert day.tools.len() == 3
+    assert day.tools[0].name == "Codex"
+    assert day.tools[1].name == "Claude"
+    assert day.tools[1].tokens == 7
+    assert day.tools[1].cost == 0.75
+}
+
+test "device-local expiry at midnight and UTC fallback exclude only expired windows" {
+    let input = """
+    [
+        {
+            "deviceId":"source",
+            "periodWindows":{"today":{"endsAt":"2026-12-27T00:00:00+08:00"},"month":{"endsAt":"2027-01-01T00:00:00+08:00"}},
+            "today":{"totalTokens":20},"month":{"totalTokens":40},"allTime":{"totalTokens":60}
+        },
+        {
+            "deviceId":"legacy",
+            "updatedAt":"2026-11-30T23:59:59Z",
+            "today":{"totalTokens":11},"month":{"totalTokens":12},"allTime":{"totalTokens":13}
+        }
+    ]
+    """
+    let before = std.time.parse_rfc3339("2026-12-26T15:59:59Z")?
+    let after = std.time.parse_rfc3339("2026-12-26T16:00:00Z")?
+    let old: Vec<UsagePeriod> = std.json.decode(usage_project(input, before)?)?
+    let current: Vec<UsagePeriod> = std.json.decode(usage_project(input, after)?)?
+    assert old[0].tokens == 20
+    assert current[0].tokens == 0
+    assert current[1].tokens == 40
+    assert current[2].tokens == 73
+}
+
+test "never replace a snapshot with a malformed, duplicate or oversized result" {
+    let device = r#"{"deviceId":"local","today":{"totalTokens":1},"month":{"totalTokens":1},"allTime":{"totalTokens":1}}"#
+    let out: [u8; 1024] = [0; 1024]
+    let short: [u8; 8] = [0; 8]
+    assert kelvin_periods("[$device]", mut out) > 0
+    assert kelvin_periods("[$device]", mut short) == 0
+    assert kelvin_periods("[$device,$device]", mut out) == 0
+    assert kelvin_periods("[$device]x", mut out) == 0
+    assert kelvin_periods("[]", mut out) == 0
+    assert kelvin_periods("[{}]", mut out) == 0
+    assert kelvin_periods("[", mut out) == 0
+    let huge = device.replace(":1", ":9223372036854775808")
+    assert kelvin_periods("[$huge]", mut out) == 0
+}

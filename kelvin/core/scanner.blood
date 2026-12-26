@@ -1,0 +1,214 @@
+namespace kelvin
+
+// Tokscale window schema v1. Ignore unrelated metadata, never read session text.
+@derive(std.Json)
+priv struct ScanRow {
+    client: str
+    model: str
+    input: u64
+    output: u64
+    cacheRead: u64
+    cacheWrite: u64
+    reasoning: u64
+    cost: f64
+    unpricedTokens: Option<u64>
+}
+
+@derive(std.Json)
+priv struct ScanWindow {
+    groupBy: str
+    entries: Vec<ScanRow>
+}
+
+@derive(std.Json)
+priv struct ScanWindows {
+    today: ScanWindow
+    month: ScanWindow
+    allTime: ScanWindow
+}
+
+@derive(std.Json)
+priv struct ScanReport {
+    schemaVersion: u64
+    windows: ScanWindows
+}
+
+@derive(std.Json)
+priv struct ScanInput {
+    clients: Vec<str>
+    report: ScanReport
+}
+
+@derive(Copy, std.Json)
+priv struct ScanCapabilities {
+    tokenComponents: bool = true
+    throughput: bool = false
+}
+
+@derive(std.Json)
+priv struct ScanPeriod {
+    totalTokens: u64 = 0
+    costUsd: f64 = 0.0
+    cacheReadTokens: u64 = 0
+    cacheWriteTokens: u64 = 0
+    outputTokens: u64 = 0
+    unpricedTokens: u64 = 0
+    capabilities: ScanCapabilities = ScanCapabilities {}
+    clients: Map<str, u64> = Map.new()
+    models: Map<str, u64> = Map.new()
+    clientCosts: Map<str, f64> = Map.new()
+    modelCosts: Map<str, f64> = Map.new()
+    clientModels: Map<str, Map<str, u64>> = Map.new()
+    clientModelCosts: Map<str, Map<str, f64>> = Map.new()
+    clientCacheReads: Map<str, u64> = Map.new()
+    modelCacheReads: Map<str, u64> = Map.new()
+    clientCacheWrites: Map<str, u64> = Map.new()
+    modelCacheWrites: Map<str, u64> = Map.new()
+    clientOutputs: Map<str, u64> = Map.new()
+    modelOutputs: Map<str, u64> = Map.new()
+    clientUnpricedTokens: Map<str, u64> = Map.new()
+    modelUnpricedTokens: Map<str, u64> = Map.new()
+    clientModelUnpricedTokens: Map<str, Map<str, u64>> = Map.new()
+}
+
+@derive(std.Json)
+priv struct ScanResult {
+    today: ScanPeriod = ScanPeriod {}
+    month: ScanPeriod = ScanPeriod {}
+    allTime: ScanPeriod = ScanPeriod {}
+    trackedClients: Vec<str> = []
+}
+
+priv fn scan_count(mut counts: Map<str, u64>, key: str, count: u64) {
+    let next = (counts.get(key) ?? 0) + count
+    counts.insert(key.clone(), next)
+}
+
+priv fn scan_cost(mut costs: Map<str, f64>, key: str, amount: f64) {
+    let next = (costs.get(key) ?? 0.0) + amount
+    costs.insert(key.clone(), next)
+}
+
+priv fn scan_model_count(mut counts: Map<str, Map<str, u64>>, client: str, model: str, count: u64) {
+    let models = counts.remove(client) ?? Map.new()
+    scan_count(mut models, model, count)
+    counts.insert(client.clone(), move models)
+}
+
+priv fn scan_period(mut period: ScanPeriod, window: ScanWindow, clients: Vec<str>) -> bool {
+    if window.groupBy != "client,model" { return false }
+    for row in window.entries {
+        let client = match row.client {
+            "antigravity-cli" | "antigravity-extension" => "antigravity",
+            _ => row.client.clone(),
+        }
+        let model = std.text.lower(row.model.trim())
+        if !clients.contains(client) || model.is_empty() || row.cost < 0.0 { return false }
+        // Reasoning is a separate bucket only for these scanner adapters.
+        let reasoning = match client {
+            "antigravity" | "codex" | "dsh" | "zcode" | "opencode" | "hermes" => row.reasoning,
+            _ => 0,
+        }
+        let tokens: u64 = 0
+        for part in [row.input, row.output, row.cacheRead, row.cacheWrite, reasoning] {
+            // The existing Hub uses IEEE-754 numbers. Keep every sum exact.
+            if part > 9007199254740991 - period.totalTokens - tokens { return false }
+            tokens += part
+        }
+        let unpriced = match row.unpricedTokens {
+            .Some(count) => count,
+            .None => 0,
+        }
+        if unpriced > tokens || !std.f64.is_finite(period.costUsd + row.cost) { return false }
+        if tokens == 0 { continue }
+        let output = row.output + reasoning
+        period.totalTokens += tokens
+        period.cacheReadTokens += row.cacheRead
+        period.cacheWriteTokens += row.cacheWrite
+        period.outputTokens += output
+        period.costUsd += row.cost
+        scan_count(mut period.clients, client, tokens)
+        scan_count(mut period.models, model, tokens)
+        scan_model_count(mut period.clientModels, client, model, tokens)
+        scan_count(mut period.clientCacheReads, client, row.cacheRead)
+        scan_count(mut period.modelCacheReads, model, row.cacheRead)
+        scan_count(mut period.clientCacheWrites, client, row.cacheWrite)
+        scan_count(mut period.modelCacheWrites, model, row.cacheWrite)
+        scan_count(mut period.clientOutputs, client, output)
+        scan_count(mut period.modelOutputs, model, output)
+        if row.cost > 0.0 {
+            scan_cost(mut period.clientCosts, client, row.cost)
+            scan_cost(mut period.modelCosts, model, row.cost)
+            let costs = period.clientModelCosts.remove(client) ?? Map.new()
+            scan_cost(mut costs, model, row.cost)
+            period.clientModelCosts.insert(client.clone(), move costs)
+        }
+        if unpriced > 0 {
+            period.unpricedTokens += unpriced
+            scan_count(mut period.clientUnpricedTokens, client, unpriced)
+            scan_count(mut period.modelUnpricedTokens, model, unpriced)
+            scan_model_count(mut period.clientModelUnpricedTokens, client, model, unpriced)
+        }
+    }
+    true
+}
+
+priv fn scan_project(input: str) -> str {
+    let request = std.json.decode<ScanInput>(input) catch { std.json.Bad { .. } => return "" }
+    if request.report.schemaVersion != 1 || request.clients.is_empty() { return "" }
+    let result = ScanResult {}
+    if !scan_period(mut result.today, request.report.windows.today, request.clients) { return "" }
+    if !scan_period(mut result.month, request.report.windows.month, request.clients) { return "" }
+    if !scan_period(mut result.allTime, request.report.windows.allTime, request.clients) { return "" }
+    for client in request.clients {
+        let day = result.today.clients.get(client) ?? 0
+        let month = result.month.clients.get(client) ?? 0
+        let total = result.allTime.clients.get(client) ?? 0
+        if day > month || month > total { return "" }
+        // The Hub keeps existing history for missing or unreadable sources.
+        if total > 0 { result.trackedClients.push(client.clone()) }
+    }
+    std.json.encode(result)
+}
+
+@export("kelvin_scan")
+pub fn kelvin_scan(input: [u8], mut output: [u8]) -> u64 {
+    let result = scan_project(std.text.from_utf8_slice(input) ?? "")
+    if result.len() > output.len() { return 0 }
+    for i in 0..result.len() { output[i] = result.byte(i) }
+    result.len()
+}
+
+test "scanner accumulates per-client, per-model and cache counters" {
+    let period = ScanPeriod {}
+    let window = std.json.decode<ScanWindow>("""
+        {"groupBy":"client,model","entries":[
+            {"client":"antigravity-cli","model":"A","input":10,"output":3,"cacheRead":4,"cacheWrite":1,"reasoning":2,"cost":0.5},
+            {"client":"antigravity-extension","model":"a","input":1,"output":1,"cacheRead":0,"cacheWrite":0,"reasoning":0,"cost":0.25},
+            {"client":"claude","model":"a","input":7,"output":1,"cacheRead":0,"cacheWrite":0,"reasoning":6,"cost":0.0,"unpricedTokens":4}
+        ]}
+        """)?
+    assert scan_period(mut period, window, ["antigravity", "claude"])
+    assert period.totalTokens == 30
+    assert period.outputTokens == 7
+    assert period.models.get("a")? == 30
+    assert period.clientModels.get("antigravity")?.get("a")? == 22
+    assert period.clientModelCosts.get("antigravity")?.get("a")? == 0.75
+    assert period.clientModelUnpricedTokens.get("claude")?.get("a")? == 4
+    assert std.json.encode(period).contains("clientModels")
+}
+
+test "scanner rejects periods missing a previously counted client" {
+    let report = """
+        {"clients":["claude","codex"],"report":{"schemaVersion":1,"windows":{
+            "today":{"groupBy":"client,model","entries":[
+                {"client":"claude","model":"a","input":1,"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"cost":0.0,"unpricedTokens":null}]},
+            "month":{"groupBy":"client,model","entries":[
+                {"client":"codex","model":"a","input":2,"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"cost":0.0}]},
+            "allTime":{"groupBy":"client,model","entries":[
+                {"client":"codex","model":"a","input":2,"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"cost":0.0}]}
+        }}}
+        """
+    assert scan_project(report).is_empty()
+    assert !scan_project(report.replace(r#""client":"claude""#, r#""client":"codex""#)).is_empty()
+}

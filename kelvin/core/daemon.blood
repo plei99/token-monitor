@@ -1,0 +1,117 @@
+namespace kelvin
+
+// OS adapters own the collector lease, I/O and credential access. The daemon
+// owns the refresh cycle. Poll the Hub even on a machine without a local CLI.
+extern service Monitor {
+    fn clock() -> i64 = "km_clock";
+    fn wait(seconds: i32) -> i32 = "km_wait";
+    fn acquire() -> i32 = "km_acquire";
+    fn read_hub() -> i32 = "km_read_hub";
+    fn scan() -> i32 = "km_scan";
+    fn limits() -> i32 = "km_limits";
+    fn upload(usage: i32, quotas: i32) -> i32 = "km_upload";
+    fn publish(status: i32) -> i32 = "km_publish";
+    fn interval() -> i64 = "km_interval";
+}
+
+priv fn due(now: i64, last: i64, interval: i64) -> bool {
+    last <= 0 || now < last || now - last >= interval
+}
+
+priv fn retry_delay(errors: i32) -> i32 {
+    if errors <= 0 { return 30 }
+    if errors == 1 { return 15 }
+    if errors == 2 { return 30 }
+    if errors == 3 { return 60 }
+    120
+}
+
+// read_hub: 1 remote, 0 local, -1 unavailable. acquire: 1 collector,
+// 0 another process has the writer lock, -1 inspection only.
+// Never post to a Hub from which we could not first fetch a baseline.
+@export("kelvin_daemon")
+pub fn kelvin_daemon(once: i32) -> i32 {
+    provide { Monitor } {
+        let last_scan: i64 = 0
+        let last_limits: i64 = 0
+        let errors: i32 = 0
+        let manual = false
+        loop {
+            let owner = Monitor.acquire()
+            let now = Monitor.clock()
+            let remote = Monitor.read_hub()
+            let status: i32 = if remote < 0 { -1 } else { remote }
+            if owner == 1 {
+                let interval = std.num.clamp(Monitor.interval(), 60, 3600)
+                let scan = manual || due(now, last_scan, 120)
+                let limits = manual || due(now, last_limits, interval)
+                if remote == 1 && (scan || limits) {
+                    // Immediately show the last verified remote readings. A
+                    // macOS folder prompt can delay the first scan for minutes.
+                    let _ = Monitor.publish(2)
+                }
+                let usage: i32 = 0
+                let quotas: i32 = 0
+                if limits {
+                    quotas = Monitor.limits()
+                    last_limits = now
+                }
+                if scan {
+                    usage = Monitor.scan()
+                    last_scan = now
+                }
+                if remote == 1 && (usage == 1 || quotas == 1) {
+                    if Monitor.upload(usage, quotas) != 1 || Monitor.read_hub() != 1 {
+                        status = -1
+                    }
+                }
+                if usage < 0 && status >= 0 { status = -2 }
+            } else if owner == 0 && remote == 0 {
+                status = -3
+            }
+            let saved = Monitor.publish(status)
+            if once != 0 { return saved }
+            if status < 0 || saved != 0 { errors = std.num.min(errors + 1, 5) }
+            else { errors = 0 }
+            let command = Monitor.wait(retry_delay(errors))
+            if command < 0 { return 0 }
+            manual = command > 0
+        }
+    }
+}
+
+@export("kelvin_supports")
+pub fn kelvin_supports(client: [u8]) -> i32 {
+    supports(std.text.from_utf8_slice(client) ?? "")
+}
+
+priv fn supports(name: str) -> i32 {
+    match name {
+        "claude" | "codex" | "opencode" | "hermes" | "antigravity"
+        | "kimi" | "copilot" | "pi" | "zcode" | "dsh" => 1,
+        _ => 0
+    }
+}
+
+// A dropped source, stale scan, or partial import must never decrease
+// a published counter within its own calendar window.
+priv fn accept_usage(old_total: i64, total: i64, old_day: i64, day: i64, old_month: i64, month: i64) -> i32 {
+    if day < 0 || month < day || total < month || total == 0 { return 0 }
+    if old_total > total || old_day > day || old_month > month { return 0 }
+    1
+}
+
+test "calendar rollover resets only the elapsed comparison window" {
+    assert accept_usage(500, 501, 0, 1, 400, 401) == 1
+    assert accept_usage(500, 501, 100, 1, 400, 401) == 0
+    assert accept_usage(500, 400, 0, 0, 0, 1) == 0
+    assert accept_usage(0, 0, 0, 0, 0, 0) == 0
+}
+test "polling remains bounded and recovers after the clock moves back" {
+    assert due(8, 10, 300)
+    assert !due(100, 90, 120)
+    assert due(390, 90, 300)
+    assert retry_delay(10) == 120
+    assert kelvin_supports("dsh") == 1
+    assert kelvin_supports("cursor") == 0
+}

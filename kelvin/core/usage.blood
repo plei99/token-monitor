@@ -1,0 +1,157 @@
+namespace kelvin
+
+@derive(std.Json)
+priv struct UsageRow {
+    name: str
+    tokens: u64
+    cost: f64
+}
+
+@derive(std.Json)
+priv struct UsagePeriod {
+    tokens: u64 = 0
+    cost: f64 = 0.0
+    tools: Vec<UsageRow> = []
+    devices: Vec<UsageRow> = []
+}
+
+priv fn usage_tool(id: str) -> str {
+    match id {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "hermes" => "Hermes",
+        "antigravity" => "Antigravity",
+        "kimi" => "Kimi",
+        "copilot" => "GitHub Copilot",
+        "pi" => "Pi",
+        "zcode" => "ZCode",
+        "dsh" => "DeepSeek Harness",
+        "openrouter" => "OpenRouter",
+        "gemini" => "Gemini",
+        "mimo" => "MiMo",
+        _ => id.clone(),
+    }
+}
+
+priv fn usage_device(id: str) -> str {
+    if id == "tikz-bench-runs" { return "tikz-bench runs" }
+    if id == "tikz-bench-judging" { return "tikz-bench judging" }
+    if id.ends_with("macbook-pro") { return "MacBook Pro" }
+    if id.ends_with("mac-mini") { return "Mac mini" }
+    id.clone()
+}
+
+// Follow the source device's day boundary. Legacy records have only a UTC
+// observation time, so use the Hub's UTC fallback for those snapshots.
+priv fn usage_expired(device: std.json.Cursor, key: str, now: std.time.Timestamp) -> bool fails { std.json.Bad } {
+    if key == "allTime" { return false }
+    if device.opt_field("periodWindows")? is .Some(windows) {
+        if windows.opt_field(key)? is .Some(window) {
+            if window.opt_str("endsAt")? is .Some(end) {
+                let until = std.time.parse_rfc3339(end) catch { std.Malformed { .. } => return true }
+                return now >= until
+            }
+        }
+    }
+    let stamp = device.str_or("updatedAt", device.str_or("receivedAt", "")?)?
+    if stamp.is_empty() { return false }
+    let time = std.time.parse_rfc3339(stamp) catch { std.Malformed { .. } => return true }
+    let date = std.time.utc(time).date
+    let current = std.time.utc(now).date
+    date.year != current.year || date.month != current.month || (key == "today" && date.day != current.day)
+}
+
+priv fn usage_valid(tokens: u64, cost: f64) -> bool {
+    tokens <= std.i64.MAX.to_u64() && cost >= 0.0 && std.f64.is_finite(cost)
+}
+
+priv fn usage_add(mut rows: Vec<UsageRow>, name: str, tokens: u64, cost: f64) -> bool {
+    if !usage_valid(tokens, cost) || name.is_empty() { return false }
+    for row in mut rows {
+        if row.name == name {
+            row.tokens += tokens
+            row.cost += cost
+            return usage_valid(row.tokens, row.cost)
+        }
+    }
+    rows.push(UsageRow { name: name.clone(), tokens, cost })
+    true
+}
+
+priv fn usage_accumulate(mut period: UsagePeriod, name: str, snapshot: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let tokens = snapshot.field("totalTokens")?.as_u64()?
+    let cost = snapshot.f64_or("costUsd", 0.0)?
+    if !usage_add(mut period.devices, name, tokens, cost) { return false }
+    period.tokens += tokens
+    period.cost += cost
+    if !usage_valid(period.tokens, period.cost) { return false }
+    let costs = snapshot.opt_field("clientCosts")?
+    if snapshot.opt_field("clients")? is .Some(clients) {
+        let cursor = clients
+        loop {
+            let .Some(field) = cursor.next_field()? else { break }
+            let id = field.key_str()?
+            let count = field.value.as_u64()?
+            let price = match costs {
+                .Some(prices) => prices.f64_or(id, 0.0)?,
+                .None => 0.0,
+            }
+            if !usage_add(mut period.tools, usage_tool(id), count, price) { return false }
+        }
+    }
+    true
+}
+
+priv fn usage_sort(mut rows: Vec<UsageRow>) {
+    rows.sort_by { a, b =>
+        if a.tokens == b.tokens { a.name.cmp(b.name) } else { b.tokens.cmp(a.tokens) }
+    }
+}
+
+priv fn usage_project(input: [u8], now: std.time.Timestamp) -> str fails { std.json.Bad } {
+    let devices = std.json.Cursor.new(input)
+    let periods: Vec<UsagePeriod> = [UsagePeriod {}, UsagePeriod {}, UsagePeriod {}]
+    let keys: Vec<str> = ["today", "month", "allTime"]
+    let ids: Set<str> = Set.new()
+    let labels: Set<str> = Set.new()
+    loop {
+        let .Some(device) = devices.next_elem()? else { break }
+        let id = device.field("deviceId")?.as_str()?
+        if id.is_empty() || !ids.insert(id.clone()) { return "" }
+        // UsageRow is identified by its display name. Keep two machines of
+        // the same model separate even after removing the owner prefix.
+        let model = usage_device(id)
+        let name = model.clone()
+        let ordinal: u64 = 1
+        while !labels.insert(name.clone()) {
+            ordinal += 1
+            name = "$model $ordinal"
+        }
+        let stats = match device.opt_field("periods")? {
+            .Some(nested) => nested,
+            .None => device,
+        }
+        for i in 0..keys.len() {
+            let snapshot = stats.field(keys[i])?
+            if !usage_expired(device, keys[i], now)? {
+                if !usage_accumulate(mut periods[i], name, snapshot)? { return "" }
+            }
+        }
+    }
+    if !devices.at_end() || ids.len() == 0 { return "" }
+    for p in mut periods {
+        usage_sort(mut p.tools)
+        usage_sort(mut p.devices)
+    }
+    std.json.encode(periods)
+}
+
+@export("kelvin_periods")
+pub fn kelvin_periods(input: [u8], mut out: [u8]) -> u64 {
+    let now = provide { std.sys.Clock.Live } { std.sys.Clock.wall() }
+    let json = usage_project(input, now) ?? ""
+    if json.len() > out.len() { return 0 }
+    for i in 0..json.len() { out[i] = json.byte(i) }
+    json.len()
+}
