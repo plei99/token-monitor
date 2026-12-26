@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct Palette {
+private struct Palette: Equatable {
     let scheme: ColorScheme
     var dark: Bool { scheme == .dark }
     var radius: CGFloat { dark ? 14 : 0 }
@@ -30,23 +30,68 @@ private extension Color {
     }
 }
 
-private extension Font {
+@MainActor
+enum KelvinFonts {
+    private struct Key: Hashable {
+        let name: String
+        let size: CGFloat
+        let axis: Int
+        let monospaced: Bool
+    }
+
+    private static var cache: [Key: Font] = [:]
+
     // The bundled variable faces expose their source instance names to Core Text.
     // Set the weight axis directly, preserving the same metrics on a clean Mac.
-    static func ui(_ size: CGFloat = 13, _ weight: Weight = .medium) -> Font {
+    static func ui(_ size: CGFloat = 13, _ weight: Font.Weight = .medium) -> Font {
         let axis = weight == .bold ? 700 : weight == .semibold ? 600 : 500
-        return face("Figtree-Light", size: size, axis: axis, fallback: weight).monospacedDigit()
+        let key = Key(name: "Figtree-Light", size: size, axis: axis, monospaced: true)
+        if let cached = cache[key] { return cached }
+        let font = face("Figtree-Light", size: size, axis: axis, fallback: weight).monospacedDigit()
+        cache[key] = font
+        return font
     }
 
     static func heading(_ size: CGFloat) -> Font {
-        face("BricolageGrotesque-96ptExtraBold", size: size, axis: 680, fallback: .bold)
+        let key = Key(name: "BricolageGrotesque-96ptExtraBold", size: size, axis: 680, monospaced: false)
+        if let cached = cache[key] { return cached }
+        let font = face("BricolageGrotesque-96ptExtraBold", size: size, axis: 680, fallback: .bold)
+        cache[key] = font
+        return font
     }
 
-    private static func face(_ name: String, size: CGFloat, axis: Int, fallback: Weight) -> Font {
+    static func warmUp() {
+        _ = ui(11)
+        _ = ui(12)
+        _ = ui(12, .semibold)
+        _ = ui(12, .bold)
+        _ = ui(13)
+        _ = ui(13, .semibold)
+        _ = ui(13, .bold)
+        _ = ui(28, .semibold)
+        _ = ui(36, .semibold)
+        _ = heading(16)
+        _ = heading(19)
+        _ = heading(22)
+        _ = heading(24)
+    }
+
+    private static func face(_ name: String, size: CGFloat, axis: Int, fallback: Font.Weight) -> Font {
         guard let font = NSFont(name: name, size: size) else { return .system(size: size, weight: fallback) }
         let variation = [0x77676874: axis] as CFDictionary // wght
         let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontVariationAttribute: variation] as CFDictionary)
         return Font(CTFontCreateCopyWithAttributes(font, size, nil, descriptor))
+    }
+}
+
+@MainActor
+private extension Font {
+    static func ui(_ size: CGFloat = 13, _ weight: Weight = .medium) -> Font {
+        KelvinFonts.ui(size, weight)
+    }
+
+    static func heading(_ size: CGFloat) -> Font {
+        KelvinFonts.heading(size)
     }
 }
 
@@ -56,25 +101,42 @@ private struct Meter: View {
     let color: Color
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                color.opacity(0.15)
-                color.frame(width: geo.size.width * fraction)
+        let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
+        Rectangle()
+            .fill(color.opacity(0.15))
+            .overlay(alignment: .leading) {
+                if clamped > 0 {
+                    Rectangle()
+                        .fill(color)
+                        .scaleEffect(x: clamped, y: 1, anchor: .leading)
+                }
             }
             .clipShape(RoundedRectangle(cornerRadius: scheme == .dark ? 2.5 : 0))
-        }
-        .frame(height: 5)
-        .accessibilityHidden(true)
+            .frame(height: 5)
+            .accessibilityHidden(true)
     }
 }
 
 private extension Snapshot {
-    func title(for account: Account) -> String {
-        let group = accounts.filter { $0.name == account.name }
-        guard group.count > 1, let index = group.firstIndex(where: { $0.id == account.id }) else {
-            return account.name
+    func accountTitles() -> [String: String] {
+        var totals: [String: Int] = [:]
+        totals.reserveCapacity(accounts.count)
+        for account in accounts {
+            totals[account.name, default: 0] += 1
         }
-        return "\(account.name) \(index + 1)"
+        var seen: [String: Int] = [:]
+        var titles: [String: String] = [:]
+        titles.reserveCapacity(accounts.count)
+        for account in accounts {
+            if (totals[account.name] ?? 0) > 1 {
+                let index = seen[account.name, default: 0] + 1
+                seen[account.name] = index
+                titles[account.id] = "\(account.name) \(index)"
+            } else {
+                titles[account.id] = account.name
+            }
+        }
+        return titles
     }
 }
 
@@ -97,6 +159,7 @@ private struct HistorySelection {
 
 struct KelvinPanel: View {
     let snapshot: Snapshot
+    let now: Int64
     let refresh: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -109,27 +172,25 @@ struct KelvinPanel: View {
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let now = Int64(context.date.timeIntervalSince1970)
-            VStack(alignment: .leading, spacing: 0) {
-                if let detail,
-                   let account = snapshot.accounts.first(where: { $0.id == detail.accountID }),
-                   let quota = account.windows.first(where: { $0.id == detail.windowID }) {
-                    history(account, quota, now: now)
-                } else {
-                    overview(now: now)
-                }
-                footer(now: now)
+        VStack(alignment: .leading, spacing: 0) {
+            if let detail,
+               let account = snapshot.accounts.first(where: { $0.id == detail.accountID }),
+               let quota = account.windows.first(where: { $0.id == detail.windowID }) {
+                let titles = snapshot.accountTitles()
+                history(account, title: titles[account.id] ?? account.name, quota, now: now)
+            } else {
+                overview(now: now)
             }
-            .foregroundStyle(palette.text)
-            .font(.ui())
-            .buttonStyle(.plain)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(width: 360, height: 590)
-            .background(palette.background)
-            .clipShape(RoundedRectangle(cornerRadius: palette.radius))
+            footer(now: now)
         }
+        .foregroundStyle(palette.text)
+        .font(.ui())
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(width: 360, height: 590)
+        .background(palette.background)
+        .clipShape(RoundedRectangle(cornerRadius: palette.radius))
     }
 
     private func tabs(_ labels: [String], selected: Int, choose: @escaping (Int) -> Void) -> some View {
@@ -173,30 +234,41 @@ struct KelvinPanel: View {
         tabs(["Limits", "Tools", "Devices"], selected: tab) { tab = $0 }
             .background(alignment: .bottom) { palette.muted.opacity(0.2).frame(height: 1) }
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if tab == 0 {
-                    if snapshot.accounts.isEmpty {
-                        empty("No available limits")
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: 0).id("top")
+                    VStack(alignment: .leading, spacing: 14) {
+                        if tab == 0 {
+                            if snapshot.accounts.isEmpty {
+                                empty("No available limits")
+                            }
+                            let titles = snapshot.accountTitles()
+                            ForEach(snapshot.accounts) { account in
+                                accountSection(account, title: titles[account.id] ?? account.name, now: now)
+                            }
+                        } else if let period {
+                            let rows = tab == 1 ? period.tools : period.devices
+                            if rows.isEmpty { empty("No usage in this period") }
+                            ForEach(rows) { row in
+                                usageRow(row, total: period.tokens)
+                            }
+                        } else {
+                            empty("Waiting for usage")
+                        }
                     }
-                    ForEach(snapshot.accounts) { account in
-                        accountSection(account, now: now)
-                    }
-                } else if let period {
-                    let rows = tab == 1 ? period.tools : period.devices
-                    if rows.isEmpty { empty("No usage in this period") }
-                    ForEach(rows) { row in
-                        usageRow(row, total: period.tokens)
-                    }
-                } else {
-                    empty("Waiting for usage")
+                    .padding(.vertical, 14)
                 }
             }
-            .padding(.vertical, 14)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: periodIndex) { _, _ in
+                proxy.scrollTo("top", anchor: .top)
+            }
+            .onChange(of: tab) { _, _ in
+                proxy.scrollTo("top", anchor: .top)
+            }
         }
-        .id("\(periodIndex)-\(tab)")
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func empty(_ message: String) -> some View {
@@ -206,10 +278,10 @@ struct KelvinPanel: View {
             .frame(maxWidth: .infinity)
     }
 
-    private func accountSection(_ account: Account, now: Int64) -> some View {
+    private func accountSection(_ account: Account, title: String, now: Int64) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Text(snapshot.title(for: account)).font(.heading(16)).foregroundStyle(palette.text).layoutPriority(1)
+                Text(title).font(.heading(16)).foregroundStyle(palette.text).layoutPriority(1)
                 if !account.plan.isEmpty { Text(account.plan) }
                 Spacer(minLength: 0)
                 if account.updated > 0 {
@@ -293,14 +365,14 @@ struct KelvinPanel: View {
         .padding(.top, 8)
     }
 
-    @ViewBuilder private func history(_ account: Account, _ quota: Quota, now: Int64) -> some View {
+    @ViewBuilder private func history(_ account: Account, title: String, _ quota: Quota, now: Int64) -> some View {
         HStack {
             Button("Back") { detail = nil }.foregroundStyle(palette.blue)
             Spacer()
             Text(account.plan).foregroundStyle(palette.muted).lineLimit(1)
         }
         .frame(height: 32)
-        Text(snapshot.title(for: account)).font(.heading(22)).lineLimit(1)
+        Text(title).font(.heading(22)).lineLimit(1)
             .padding(.top, 12).padding(.bottom, 8)
         ScrollView(.horizontal) {
             tabs(account.windows.map(\.name), selected: account.windows.firstIndex { $0.id == quota.id } ?? 0) {
@@ -338,20 +410,90 @@ struct KelvinPanel: View {
 }
 
 private struct QuotaChart: View {
-    let quota: Quota
-    let updated: Int64
-    let palette: Palette
-    @State private var cursor: Double?
+    private struct Point: Equatable {
+        let x: Double
+        let time: Int64
+        let left: Double
 
-    var body: some View {
+        func position(in size: CGSize) -> CGPoint {
+            CGPoint(x: x * size.width, y: (1 - KelvinFormat.fraction(left, 100)) * size.height)
+        }
+    }
+
+    private struct StaticChartLayer: View, Equatable {
+        let points: [Point]
+        let showPace: Bool
+        let palette: Palette
+        let size: CGSize
+
+        var body: some View {
+            ZStack {
+                Path { line in
+                    for y in [0.0, size.height / 2, size.height] {
+                        line.move(to: CGPoint(x: 0, y: y))
+                        line.addLine(to: CGPoint(x: size.width, y: y))
+                    }
+                }
+                .stroke(palette.muted.opacity(0.24))
+                if showPace {
+                    Path { line in
+                        line.move(to: .zero)
+                        line.addLine(to: CGPoint(x: size.width, y: size.height))
+                    }
+                    .stroke(palette.amber, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                }
+                Path { line in
+                    for point in points {
+                        let position = point.position(in: size)
+                        if line.isEmpty { line.move(to: position) }
+                        else { line.addLine(to: position) }
+                    }
+                }
+                .stroke(palette.blue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+            }
+        }
+    }
+
+    let palette: Palette
+    private let points: [Point]
+    private let start: Int64
+    private let end: Int64
+    private let showPace: Bool
+    private let startLabel: String?
+    private let endLabel: String?
+    @State private var selectedIndex: Int?
+
+    init(quota: Quota, updated: Int64, palette: Palette) {
+        self.palette = palette
         let cycle = KelvinFormat.cycle(quota.name)
         let showPace = quota.reset > cycle && cycle > 0 && updated <= quota.reset
-        let all = quota.samples.sorted { $0.time < $1.time }
-        let start = showPace ? quota.reset - cycle : all.first?.time ?? updated
-        let end = showPace ? quota.reset : max(updated, all.last?.time ?? updated)
-        let points = readings(all, start: start, end: end)
-        let selected = cursor.flatMap { x in
-            points.min { abs($0.x - x) < abs($1.x - x) }
+        let sorted = quota.samples.sorted { $0.time < $1.time }
+        let start = showPace ? quota.reset - cycle : sorted.first?.time ?? updated
+        let end = showPace ? quota.reset : max(updated, sorted.last?.time ?? updated)
+        var data = sorted.filter { $0.time >= start && $0.time <= end }
+        if updated > (data.last?.time ?? 0) && updated >= start && updated <= end {
+            data.append(Sample(time: updated, left: quota.left))
+        }
+        self.points = data.map {
+            Point(x: KelvinFormat.fraction(Double($0.time - start), Double(end - start)),
+                  time: $0.time, left: $0.left)
+        }
+        self.start = start
+        self.end = end
+        self.showPace = showPace
+        if start > 0 && start < end {
+            let span = end - start
+            self.startLabel = Self.axisDate(start, cycle: span)
+            self.endLabel = Self.axisDate(end, cycle: span)
+        } else {
+            self.startLabel = nil
+            self.endLabel = nil
+        }
+    }
+
+    var body: some View {
+        let selected: Point? = selectedIndex.flatMap {
+            points.indices.contains($0) ? points[$0] : nil
         } ?? points.last
 
         VStack(alignment: .leading, spacing: 10) {
@@ -359,7 +501,7 @@ private struct QuotaChart: View {
                 Text("Remaining over time").font(.ui(13, .semibold))
                 Spacer()
                 if let selected {
-                    Text(stamp(selected.time)).foregroundStyle(palette.muted).font(.ui(12))
+                    Text(Self.stamp(selected.time)).foregroundStyle(palette.muted).font(.ui(12))
                 }
             }
             HStack(spacing: 8) {
@@ -375,28 +517,8 @@ private struct QuotaChart: View {
                 GeometryReader { geo in
                     let size = geo.size
                     ZStack {
-                        Path { line in
-                            for y in [0.0, size.height / 2, size.height] {
-                                line.move(to: CGPoint(x: 0, y: y))
-                                line.addLine(to: CGPoint(x: size.width, y: y))
-                            }
-                        }
-                        .stroke(palette.muted.opacity(0.24))
-                        if showPace {
-                            Path { line in
-                                line.move(to: .zero)
-                                line.addLine(to: CGPoint(x: size.width, y: size.height))
-                            }
-                            .stroke(palette.amber, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                        }
-                        Path { line in
-                            for point in points {
-                                let position = point.position(in: size)
-                                if line.isEmpty { line.move(to: position) }
-                                else { line.addLine(to: position) }
-                            }
-                        }
-                        .stroke(palette.blue, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                        StaticChartLayer(points: points, showPace: showPace, palette: palette, size: size)
+                            .equatable()
                         if let selected {
                             Circle().fill(palette.blue).frame(width: 8, height: 8)
                                 .overlay(Circle().stroke(palette.background, lineWidth: 1.5))
@@ -405,20 +527,25 @@ private struct QuotaChart: View {
                     }
                     .contentShape(Rectangle())
                     .onContinuousHover { phase in
+                        let next: Int?
                         switch phase {
                         case .active(let position):
-                            cursor = KelvinFormat.fraction(position.x, size.width)
-                        case .ended: cursor = nil
+                            next = nearestIndex(for: KelvinFormat.fraction(position.x, size.width))
+                        case .ended:
+                            next = nil
+                        }
+                        if selectedIndex != next {
+                            selectedIndex = next
                         }
                     }
                 }
                 .frame(height: 160)
             }
             HStack {
-                if start > 0 && start < end {
-                    Text(axisDate(start, cycle: end - start))
+                if let startLabel, let endLabel {
+                    Text(startLabel)
                     Spacer()
-                    Text(axisDate(end, cycle: end - start))
+                    Text(endLabel)
                 }
             }
             .padding(.leading, 42)
@@ -437,31 +564,25 @@ private struct QuotaChart: View {
         }
     }
 
-    private struct Point {
-        let x: Double
-        let time: Int64
-        let left: Double
-        func position(in size: CGSize) -> CGPoint {
-            CGPoint(x: x * size.width, y: (1 - KelvinFormat.fraction(left, 100)) * size.height)
+    private func nearestIndex(for cursorX: Double) -> Int? {
+        guard !points.isEmpty else { return nil }
+        var bestIndex = 0
+        var bestDistance = abs(points[0].x - cursorX)
+        for index in 1..<points.count {
+            let distance = abs(points[index].x - cursorX)
+            if distance < bestDistance {
+                bestDistance = distance
+                bestIndex = index
+            }
         }
+        return bestIndex
     }
 
-    private func readings(_ sorted: [Sample], start: Int64, end: Int64) -> [Point] {
-        var data = sorted.filter { $0.time >= start && $0.time <= end }
-        if updated > (data.last?.time ?? 0) && updated >= start && updated <= end {
-            data.append(Sample(time: updated, left: quota.left))
-        }
-        return data.map {
-            Point(x: KelvinFormat.fraction(Double($0.time - start), Double(end - start)),
-                  time: $0.time, left: $0.left)
-        }
-    }
-
-    private func stamp(_ seconds: Int64) -> String {
+    private static func stamp(_ seconds: Int64) -> String {
         Date(timeIntervalSince1970: Double(seconds)).formatted(.dateTime.month().day().hour().minute())
     }
 
-    private func axisDate(_ seconds: Int64, cycle: Int64) -> String {
+    private static func axisDate(_ seconds: Int64, cycle: Int64) -> String {
         let date = Date(timeIntervalSince1970: Double(seconds))
         return cycle <= 86400 ? date.formatted(date: .omitted, time: .shortened) :
             date.formatted(.dateTime.month().day())
@@ -470,6 +591,7 @@ private struct QuotaChart: View {
 
 struct KelvinWidget: View {
     let snapshot: Snapshot
+    let now: Int64
     @Environment(\.colorScheme) private var scheme
     private var palette: Palette { Palette(scheme: scheme) }
 
@@ -482,8 +604,9 @@ struct KelvinWidget: View {
 
     private func readings(now: Int64) -> [Reading] {
         // Keep each account represented before filling spare rows with its other limits.
+        let titles = snapshot.accountTitles()
         let groups: [[Reading]] = snapshot.accounts.map { account in
-            let title = snapshot.title(for: account)
+            let title = titles[account.id] ?? account.name
             let color = palette.category(account.name)
             var rows = account.windows.filter { !$0.expired(at: now) }.map { quota in
                 Reading(name: "\(title) · \(quota.name)", value: KelvinFormat.remaining(quota.left),
@@ -512,18 +635,14 @@ struct KelvinWidget: View {
     }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            content(now: Int64(context.date.timeIntervalSince1970))
-        }
-    }
-
-    private func content(now: Int64) -> some View {
         let rows = readings(now: now)
         let timestamp = Date(timeIntervalSince1970: Double(snapshot.updated))
-        let day = snapshot.updated > 0 && !Calendar.current.isDateInToday(timestamp)
+        let nowDate = Date(timeIntervalSince1970: Double(now))
+        let day = snapshot.updated > 0 && !Calendar.current.isDate(timestamp, inSameDayAs: nowDate)
             ? timestamp.formatted(.dateTime.month().day()) : "Today"
         let hasIssue = !["Synced", "Local", "Updating", "Connecting"].contains(snapshot.status)
-        return VStack(alignment: .leading, spacing: 0) {
+        let groupedTokens = snapshot.periods.first.map { KelvinFormat.grouped($0.tokens) }
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(day)
                 if !rows.isEmpty && hasIssue {
@@ -533,11 +652,11 @@ struct KelvinWidget: View {
                 if let period = snapshot.periods.first { Text(KelvinFormat.usd(period.cost)) }
             }
             .font(.ui(12, .semibold)).foregroundStyle(palette.muted)
-            Text(snapshot.periods.first.map { KelvinFormat.grouped($0.tokens) } ?? "—")
+            Text(groupedTokens ?? "—")
                 .font(.ui(28, .semibold))
                 .lineLimit(1).minimumScaleFactor(0.6)
                 .accessibilityLabel("Tokens · \(day)")
-                .accessibilityValue(snapshot.periods.first.map { KelvinFormat.grouped($0.tokens) } ?? "Unavailable")
+                .accessibilityValue(groupedTokens ?? "Unavailable")
             Spacer(minLength: 5)
             if rows.isEmpty {
                 Text(snapshot.status).font(.ui()).foregroundStyle(palette.muted)

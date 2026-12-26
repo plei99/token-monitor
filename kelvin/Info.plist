@@ -16,6 +16,10 @@
     <key>LSUIElement</key><true/>
     <key>ATSApplicationFontsPath</key><string>Fonts</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>LSEnvironment</key>
+    <dict>
+        <key>MallocSpaceEfficient</key><string>1</string>
+    </dict>
     <key>NSDocumentsFolderUsageDescription</key>
     <string>Kelvin reads local coding tool logs to count token usage.</string>
     <key>NSLocalNetworkUsageDescription</key>

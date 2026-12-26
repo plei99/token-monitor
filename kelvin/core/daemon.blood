@@ -19,7 +19,7 @@ priv fn due(now: i64, last: i64, interval: i64) -> bool {
 }
 
 priv fn retry_delay(errors: i32) -> i32 {
-    if errors <= 0 { return 30 }
+    if errors <= 0 { return 60 }
     if errors == 1 { return 15 }
     if errors == 2 { return 30 }
     if errors == 3 { return 60 }
@@ -111,6 +111,10 @@ test "polling remains bounded and recovers after the clock moves back" {
     assert due(8, 10, 300)
     assert !due(100, 90, 120)
     assert due(390, 90, 300)
+    assert retry_delay(0) == 60
+    assert retry_delay(1) == 15
+    assert retry_delay(2) == 30
+    assert retry_delay(3) == 60
     assert retry_delay(10) == 120
     assert kelvin_supports("dsh") == 1
     assert kelvin_supports("cursor") == 0

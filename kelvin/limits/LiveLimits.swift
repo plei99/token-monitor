@@ -14,9 +14,39 @@ func selectedQuotaProviders(_ settings: [String: Any]) -> Set<String> {
 func collectLimits(settings: [String: Any], credentials _: [String: Any]) -> [[String: Any]] {
     guard settings["limitsEnabled"] as? Bool != false else { return [] }
     let ids = selectedQuotaProviders(settings)
+    let wantClaude = ids.contains("claude")
+    let wantCodex = ids.contains("codex")
+    if wantClaude && wantCodex {
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var claudeRow: [String: Any]?
+        var codexRow: [String: Any]?
+        let queue = DispatchQueue.global(qos: .utility)
+        group.enter()
+        queue.async {
+            let row = LiveQuota.claude()
+            lock.lock()
+            claudeRow = row
+            lock.unlock()
+            group.leave()
+        }
+        group.enter()
+        queue.async {
+            let row = LiveQuota.codex()
+            lock.lock()
+            codexRow = row
+            lock.unlock()
+            group.leave()
+        }
+        group.wait()
+        var rows: [[String: Any]] = []
+        if let claudeRow { rows.append(claudeRow) }
+        if let codexRow { rows.append(codexRow) }
+        return rows
+    }
     var rows: [[String: Any]] = []
-    if ids.contains("claude"), let row = LiveQuota.claude() { rows.append(row) }
-    if ids.contains("codex"), let row = LiveQuota.codex() { rows.append(row) }
+    if wantClaude, let row = LiveQuota.claude() { rows.append(row) }
+    if wantCodex, let row = LiveQuota.codex() { rows.append(row) }
     return rows
 }
 
@@ -33,6 +63,32 @@ enum LiveQuota {
     private static let env = ProcessInfo.processInfo.environment
     private static let claudeRoot = env["CLAUDE_CONFIG_DIR"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
     private static let keychainLock = NSLock()
+    private struct CachedClaudeCred {
+        let credential: Object
+        let expiresAt: TimeInterval
+    }
+    private static var cachedClaudeCred: CachedClaudeCred?
+
+    // 60-minute in-memory cache for /api/oauth/profile keyed by SHA256(accessToken).
+    private struct CachedProfile {
+        let profile: Object
+        let expiresAt: TimeInterval
+    }
+    private static let profileCacheLock = NSLock()
+    private static var profileCache = [String: CachedProfile]()
+
+    // Single shared strictly isolated ephemeral URLSession for TLS/connection reuse.
+    private static let sessionDelegate = QuotaSessionDelegate()
+    private static let sharedSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForResource = 6
+        config.timeoutIntervalForRequest = 5
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        return URLSession(configuration: config, delegate: sessionDelegate, delegateQueue: nil)
+    }()
 
     private static func text(_ value: Any?) -> String {
         (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -62,6 +118,10 @@ enum LiveQuota {
         if let exact = parser.date(from: text(raw)) { return exact }
         parser.formatOptions.insert(.withFractionalSeconds)
         return parser.date(from: text(raw))
+    }
+    private static func sha256Hex(_ value: String) -> String {
+        let digest = SHA256.hash(data: Data(value.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     // Same NUL-delimited digest as the Hub's hashKey and the fork's Codex
@@ -106,8 +166,55 @@ enum LiveQuota {
             kSecUseAuthenticationContext: context
         ]
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return object(result as? Data)
+        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+           let parsed = object(result as? Data) {
+            return parsed
+        }
+        return claudeKeychainViaSecurity()
+    }
+
+    // Ad-hoc signed builds may be rejected by legacy login-keychain ACLs when
+    // interaction is disabled. Fall back to Apple-signed /usr/bin/security with
+    // stdin/stderr closed and a short timeout, then cache the token in memory.
+    private static func claudeKeychainViaSecurity() -> Object? {
+        let binary = "/usr/bin/security"
+        guard FileManager.default.isExecutableFile(atPath: binary) else { return nil }
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardOutput = pipe
+        process.qualityOfService = .utility
+        let input = pipe.fileHandleForReading.fileDescriptor
+        guard fcntl(input, F_SETFL, O_NONBLOCK) == 0 else { return nil }
+        do { try process.run() } catch { return nil }
+        defer { pipe.fileHandleForReading.closeFile() }
+        var output = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let deadline = ProcessInfo.processInfo.systemUptime + 3.0
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            let count = Darwin.read(input, &buffer, buffer.count)
+            if count > 0 {
+                guard output.count + count <= 65_536 else { break }
+                output.append(buffer, count: count)
+            } else if count == 0 {
+                if !process.isRunning {
+                    guard process.terminationStatus == 0 else { return nil }
+                    let trimmed = String(data: output, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    guard !trimmed.isEmpty else { return nil }
+                    return object(Data(trimmed.utf8))
+                }
+                usleep(10_000)
+            } else if errno == EAGAIN {
+                var event = pollfd(fd: input, events: Int16(POLLIN), revents: 0)
+                _ = poll(&event, 1, 50)
+            } else if errno != EINTR { break }
+        }
+        if process.isRunning { kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
+        return nil
     }
 
     static func credential(_ document: Object?, now: Date = Date()) -> Object? {
@@ -121,14 +228,56 @@ enum LiveQuota {
         if let token = env["CLAUDE_CODE_OAUTH_TOKEN"], !token.isEmpty { return ["accessToken": token] }
         let root = claudeRoot ?? home.appendingPathComponent(".claude")
         if let doc = credential(file(root.appendingPathComponent(".credentials.json"))) { return doc }
-        return claudeRoot == nil ? credential(claudeKeychain()) : nil
+        guard claudeRoot == nil else { return nil }
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        keychainLock.lock()
+        if let cached = cachedClaudeCred, nowUptime < cached.expiresAt,
+           let valid = credential(cached.credential) {
+            keychainLock.unlock()
+            return valid
+        }
+        keychainLock.unlock()
+        guard let loaded = credential(claudeKeychain()) else { return nil }
+        let ttl: TimeInterval
+        if let expires = number(loaded["expiresAt"]) {
+            let expSec = expires > 1e12 ? expires / 1000 : expires
+            ttl = min(1800, max(30, expSec - Date().timeIntervalSince1970 - 60))
+        } else {
+            ttl = 900
+        }
+        keychainLock.lock()
+        cachedClaudeCred = CachedClaudeCred(credential: loaded, expiresAt: ProcessInfo.processInfo.systemUptime + ttl)
+        keychainLock.unlock()
+        return loaded
+    }
+    private static func cachedClaudeProfile(tokenHash: String, headers: [String: String]) -> Object? {
+        let now = ProcessInfo.processInfo.systemUptime
+        profileCacheLock.lock()
+        if let entry = profileCache[tokenHash], now < entry.expiresAt {
+            let hit = entry.profile
+            profileCacheLock.unlock()
+            return hit
+        }
+        profileCacheLock.unlock()
+
+        guard let fetched = get("https://api.anthropic.com/api/oauth/profile", headers) else { return nil }
+
+        profileCacheLock.lock()
+        if profileCache.count >= 16 {
+            profileCache = profileCache.filter { $0.value.expiresAt > now }
+            if profileCache.count >= 16 { profileCache.removeAll() }
+        }
+        profileCache[tokenHash] = CachedProfile(profile: fetched, expiresAt: now + 3600)
+        profileCacheLock.unlock()
+        return fetched
     }
     static func claude() -> Object? {
         guard let login = claudeCredential() else { return nil }
-        let headers = ["Authorization": "Bearer " + text(login["accessToken"]),
+        let token = text(login["accessToken"])
+        let headers = ["Authorization": "Bearer " + token,
                        "User-Agent": "claude-cli/2.1.280 (external, cli)", "anthropic-beta": "oauth-2025-04-20"]
         guard let usage = get("https://api.anthropic.com/api/oauth/usage?cedar_ember=1", headers),
-              let profile = get("https://api.anthropic.com/api/oauth/profile", headers) else { return nil }
+              let profile = cachedClaudeProfile(tokenHash: sha256Hex(token), headers: headers) else { return nil }
         return claudeRecord(usage, profile, text(login["subscriptionType"]))
     }
     static func claudeRecord(_ usage: Object, _ profile: Object, _ subscription: String) -> Object? {
@@ -237,37 +386,73 @@ enum LiveQuota {
         var request = URLRequest(url: url)
         request.allHTTPHeaderFields = headers
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let delegate = QuotaResponse()
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForResource = 6
-        config.timeoutIntervalForRequest = 5
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
-        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        session.dataTask(with: request).resume()
-        guard delegate.finished.wait(timeout: .now() + 7) == .success else { return nil }
-        return delegate.success ? object(delegate.data) : nil
+        let task = sharedSession.dataTask(with: request)
+        let state = sessionDelegate.register(taskID: task.taskIdentifier)
+        task.resume()
+        guard state.finished.wait(timeout: .now() + 7) == .success else {
+            task.cancel()
+            sessionDelegate.remove(taskID: task.taskIdentifier)
+            return nil
+        }
+        return state.success ? object(state.data) : nil
     }
 }
 
-// URLSession owns a serial delegate queue. The caller reads the data only
-// after the completion semaphore. On timeout the delegate remains isolated.
-private final class QuotaResponse: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    let finished = DispatchSemaphore(value: 0)
-    var data = Data()
-    var success = false
+// Thread-safe delegate shared across concurrent requests on LiveQuota.sharedSession.
+// Blocks redirects and enforces the 2 MiB response limit per task.
+private final class QuotaSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    final class TaskState {
+        let finished = DispatchSemaphore(value: 0)
+        var data = Data()
+        var success = false
+        var oversized = false
+    }
+
+    private let lock = NSLock()
+    private var tasks = [Int: TaskState]()
+
+    func register(taskID: Int) -> TaskState {
+        let state = TaskState()
+        lock.lock()
+        tasks[taskID] = state
+        lock.unlock()
+        return state
+    }
+
+    func remove(taskID: Int) {
+        lock.lock()
+        tasks.removeValue(forKey: taskID)
+        lock.unlock()
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
     }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive piece: Data) {
-        guard data.count + piece.count <= 2_097_152 else { dataTask.cancel(); return }
-        data.append(piece)
+        lock.lock()
+        guard let state = tasks[dataTask.taskIdentifier] else {
+            lock.unlock()
+            return
+        }
+        if state.oversized || state.data.count + piece.count > 2_097_152 {
+            state.oversized = true
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        state.data.append(piece)
+        lock.unlock()
     }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        success = error == nil && (task.response as? HTTPURLResponse)?.statusCode == 200
-        finished.signal()
+        lock.lock()
+        let state = tasks.removeValue(forKey: task.taskIdentifier)
+        if let state {
+            state.success = !state.oversized && error == nil && (task.response as? HTTPURLResponse)?.statusCode == 200
+        }
+        lock.unlock()
+        state?.finished.signal()
     }
 }

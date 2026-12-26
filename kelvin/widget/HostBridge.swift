@@ -11,7 +11,7 @@ struct WidgetReading: Codable {
     let month: String?
     let limits: [Limit]
 
-    struct Limit: Codable {
+    struct Limit: Codable, Equatable {
         let label: String
         let remaining: String
         let left: Double
@@ -48,6 +48,11 @@ extension WidgetReading {
         month = snapshot.periods.dropFirst().first.map { KelvinFormat.compact($0.tokens) }
         // Include each provider's first allowance before its other windows.
         // Never forward arbitrary account strings into the widget.
+        var nameCounts: [String: Int] = [:]
+        nameCounts.reserveCapacity(snapshot.accounts.count)
+        for account in snapshot.accounts {
+            nameCounts[account.name, default: 0] += 1
+        }
         var primary: [Limit] = [], other: [Limit] = []
         var serial = [String: Int]()
         for account in snapshot.accounts {
@@ -55,7 +60,7 @@ extension WidgetReading {
                 account.name.caseInsensitiveCompare($0) == .orderedSame
             }) else { continue }
             serial[provider, default: 0] += 1
-            let multiple = snapshot.accounts.filter { $0.name == account.name }.count > 1
+            let multiple = (nameCounts[account.name] ?? 0) > 1
             let title = multiple ? "\(provider) \(serial[provider, default: 1])" : provider
             var first = true
             for window in account.windows {
@@ -77,27 +82,59 @@ extension WidgetReading {
     private static let windows = ["Session", "Weekly", "Fable", "Monthly", "Daily", "5h", "7d", "Day", "Week"]
 }
 
-// Serialize projection and I/O off the main thread. Updating the file on every
-// change still lets WidgetKit collect fresh data at its own refresh cadence.
-private let widgetWriter = DispatchQueue(label: "Kelvin.widget", qos: .utility)
+private struct WidgetSemanticContent: Equatable {
+    let tokens: String
+    let cost: String
+    let month: String?
+    let limits: [WidgetReading.Limit]
 
-func publishWidget(_ data: Data) {
+    init(_ reading: WidgetReading) {
+        tokens = reading.tokens
+        cost = reading.cost
+        month = reading.month
+        limits = reading.limits
+    }
+}
+
+// Serialize projection and I/O off the main thread. Rewrite the shared App Group
+// snapshot only when semantic fields change, across a day rollover, or every 10 min
+// (well inside WidgetKit's 30-min freshness window).
+private let widgetWriter = DispatchQueue(label: "Kelvin.widget", qos: .utility)
+private var lastWidgetContent: WidgetSemanticContent?
+private var lastWidgetWriteAt: Date?
+
+func publishWidget(_ snapshot: Snapshot) {
     guard let url = WidgetReading.file else { return }
     widgetWriter.async {
         do {
-            let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
             guard let reading = WidgetReading(snapshot) else { return }
+            let content = WidgetSemanticContent(reading)
+            let now = Date()
+            var hadPrevious = lastWidgetContent != nil
+            if !hadPrevious, let existing = try? Data(contentsOf: url) {
+                hadPrevious = true
+                if let decoded = try? JSONDecoder().decode(WidgetReading.self, from: existing) {
+                    lastWidgetContent = WidgetSemanticContent(decoded)
+                    lastWidgetWriteAt = decoded.updated
+                }
+            }
+            let contentChanged = lastWidgetContent != content
+            let elapsed = lastWidgetWriteAt.map { now.timeIntervalSince($0) } ?? .infinity
+            let sameDay = lastWidgetWriteAt.map { Calendar.current.isDate($0, inSameDayAs: now) } ?? false
+            guard contentChanged || !sameDay || elapsed >= 540 else { return }
+
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             let encoded = try encoder.encode(reading)
-            let previous = try? Data(contentsOf: url)
-            guard encoded != previous else { return }
             try encoded.write(to: url, options: .atomic)
+            lastWidgetContent = content
+            lastWidgetWriteAt = now
+
             let key = "KelvinLastWidgetReload"
             let last = UserDefaults.standard.object(forKey: key) as? Date
-            if previous == nil || (last ?? .distantPast).timeIntervalSinceNow <= -900 {
+            if !hadPrevious || (last ?? .distantPast).timeIntervalSinceNow <= -900 {
                 WidgetCenter.shared.reloadTimelines(ofKind: WidgetReading.kind)
-                UserDefaults.standard.set(Date(), forKey: key)
+                UserDefaults.standard.set(now, forKey: key)
             }
         } catch {
             NSLog("Kelvin widget snapshot unavailable (%d)", (error as NSError).code)

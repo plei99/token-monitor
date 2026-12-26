@@ -10,6 +10,32 @@ func claudeCLIUsage(accountKey: String) -> [String: Any]? {
 
 enum ClaudeUsageProbe {
     typealias Row = [String: Any]
+
+    private struct BinaryKey: Hashable {
+        let path: String
+        let dev: dev_t
+        let ino: ino_t
+        let size: off_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+
+        static func read(_ path: String) -> BinaryKey? {
+            var st = stat()
+            guard stat(path, &st) == 0 else { return nil }
+            return BinaryKey(
+                path: path,
+                dev: st.st_dev,
+                ino: st.st_ino,
+                size: st.st_size,
+                mtimeSec: st.st_mtimespec.tv_sec,
+                mtimeNsec: st.st_mtimespec.tv_nsec
+            )
+        }
+    }
+
+    private static let versionCacheLock = NSLock()
+    private static var supportsPrintCache = [BinaryKey: Bool]()
+
     static var executable: URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let candidates = [home.appendingPathComponent(".local/bin/claude"),
@@ -33,10 +59,29 @@ enum ClaudeUsageProbe {
         // versions between the compatibility check and the local slash command.
         let binary = executable.resolvingSymlinksInPath().path
         let flags = ["--allowed-tools", ""] + restricted
-        guard let version = run(binary, flags + ["--version"], min(5, timeout)), supportsPrint(version),
+        guard cachedSupportsPrint(binary: binary, flags: flags, timeout: min(5, timeout)),
               let text = run(binary, flags + ["--tools", "", "--no-session-persistence", "-p", "--", "/usage"], timeout)
         else { return nil }
         return parse(text, accountKey: accountKey)
+    }
+
+    private static func cachedSupportsPrint(binary: String, flags: [String], timeout: TimeInterval) -> Bool {
+        let key = BinaryKey.read(binary)
+        if let key {
+            versionCacheLock.lock()
+            let cached = supportsPrintCache[key]
+            versionCacheLock.unlock()
+            if let cached { return cached }
+        }
+        guard let version = run(binary, flags + ["--version"], timeout) else { return false }
+        let supported = supportsPrint(version)
+        if let key {
+            versionCacheLock.lock()
+            if supportsPrintCache.count >= 16 { supportsPrintCache.removeAll() }
+            supportsPrintCache[key] = supported
+            versionCacheLock.unlock()
+        }
+        return supported
     }
 
     static func supportsPrint(_ version: String) -> Bool {

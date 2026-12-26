@@ -1,9 +1,34 @@
 import AppKit
-import SwiftUI
 import CoreText
+import Darwin
+import SwiftUI
+
+private struct DisplayState: Equatable {
+    var snapshot = Snapshot()
+    var now: Int64 = Int64(Date().timeIntervalSince1970)
+}
 
 private final class Display: ObservableObject {
-    @Published var value = Snapshot()
+    @Published private(set) var state = DisplayState()
+
+    func update(snapshot: Snapshot, now: Int64) {
+        if snapshot == state.snapshot {
+            // Relative ages and reset countdowns only change at minute granularity,
+            // except when a quota crosses its reset boundary.
+            let elapsed = now - state.now
+            let crossedReset = snapshot.accounts.contains { account in
+                account.windows.contains { $0.reset > state.now && $0.reset <= now }
+            }
+            let crossedDay = !Calendar.current.isDate(
+                Date(timeIntervalSince1970: Double(state.now)),
+                inSameDayAs: Date(timeIntervalSince1970: Double(now))
+            )
+            if elapsed >= 0 && elapsed < 30 && !crossedReset && !crossedDay { return }
+        }
+        let next = DisplayState(snapshot: snapshot, now: now)
+        guard next != state else { return }
+        state = next
+    }
 }
 
 private struct Surface: View {
@@ -11,30 +36,74 @@ private struct Surface: View {
     let desktop: Bool
     let refresh: () -> Void
     var body: some View {
-        if desktop { KelvinWidget(snapshot: display.value) }
-        else { KelvinPanel(snapshot: display.value, refresh: refresh) }
+        if desktop {
+            KelvinWidget(snapshot: display.state.snapshot, now: display.state.now)
+        } else {
+            KelvinPanel(snapshot: display.state.snapshot, now: display.state.now, refresh: refresh)
+        }
+    }
+}
+
+private struct FileStamp: Equatable {
+    let ino: UInt64
+    let mtimeSec: Int
+    let mtimeNsec: Int
+    let size: Int64
+
+    static func read(path: String) -> FileStamp? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return FileStamp(
+            ino: st.st_ino,
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            size: st.st_size
+        )
     }
 }
 
 @MainActor
 private final class MenuHost: NSObject, NSApplicationDelegate {
-    private let display = Display()
+    private let panelDisplay = Display()
+    private let widgetDisplay = Display()
+    private var latestSnapshot = Snapshot()
+    private var panelVisible = false
+    private var desktopVisible = false
+    private var panelTimer: Timer?
+    private var widgetBoundaryTimer: Timer?
     private var shell: KelvinShell?
     private var child: Process?
     private var source: DispatchSourceFileSystemObject?
     private var stopping = false
+    private var lastSnapshotStamp: FileStamp?
     private var lastData: Data?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let refresh: () -> Void = { [weak self] in
             try? Data().write(to: Storage.refresh, options: .atomic)
-            self?.display.value.status = "Updating"
+            self?.setStatus("Updating")
         }
         let shell = KelvinShell(
-            panel: AnyView(Surface(display: display, desktop: false, refresh: refresh)),
-            widget: AnyView(Surface(display: display, desktop: true, refresh: refresh)), refresh: refresh)
+            panel: AnyView(Surface(display: panelDisplay, desktop: false, refresh: refresh)),
+            widget: AnyView(Surface(display: widgetDisplay, desktop: true, refresh: refresh)),
+            refresh: refresh
+        )
+        shell.onPanelVisibilityChanged = { [weak self] visible in
+            self?.setPanelVisible(visible)
+        }
+        shell.onDesktopVisibilityChanged = { [weak self] visible in
+            self?.setDesktopVisible(visible)
+        }
         self.shell = shell
         shell.show()
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(calendarDayChanged),
+            name: .NSCalendarDayChanged,
+            object: nil
+        )
+
         let descriptor = open(Storage.directory.path, O_EVTONLY)
         if descriptor >= 0 {
             let watch = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor,
@@ -45,16 +114,120 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
             watch.resume()
         }
         reload()
+        shell.prewarmPanel { [weak self] in
+            guard let self else { return }
+            KelvinFonts.warmUp()
+            self.panelDisplay.update(snapshot: self.latestSnapshot,
+                                     now: Int64(Date().timeIntervalSince1970))
+        }
         startDaemon()
     }
 
+    private func setStatus(_ status: String) {
+        guard latestSnapshot.status != status else { return }
+        latestSnapshot.status = status
+        lastData = nil
+        lastSnapshotStamp = nil
+        let now = Int64(Date().timeIntervalSince1970)
+        if panelVisible { panelDisplay.update(snapshot: latestSnapshot, now: now) }
+        if desktopVisible { widgetDisplay.update(snapshot: latestSnapshot, now: now) }
+    }
+
+    private func setPanelVisible(_ visible: Bool) {
+        panelVisible = visible
+        if visible {
+            panelDisplay.update(snapshot: latestSnapshot, now: Int64(Date().timeIntervalSince1970))
+            if panelTimer == nil {
+                let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.panelVisible else { return }
+                        self.panelDisplay.update(snapshot: self.latestSnapshot,
+                                                 now: Int64(Date().timeIntervalSince1970))
+                    }
+                }
+                timer.tolerance = 3
+                RunLoop.main.add(timer, forMode: .common)
+                panelTimer = timer
+            }
+        } else {
+            panelTimer?.invalidate()
+            panelTimer = nil
+        }
+    }
+
+    private func setDesktopVisible(_ visible: Bool) {
+        desktopVisible = visible
+        if visible {
+            widgetDisplay.update(snapshot: latestSnapshot, now: Int64(Date().timeIntervalSince1970))
+            scheduleWidgetBoundaryTimer()
+        } else {
+            widgetBoundaryTimer?.invalidate()
+            widgetBoundaryTimer = nil
+        }
+    }
+
+    @objc private func calendarDayChanged() {
+        guard desktopVisible else { return }
+        widgetDisplay.update(snapshot: latestSnapshot, now: Int64(Date().timeIntervalSince1970))
+        scheduleWidgetBoundaryTimer()
+    }
+
+    private func scheduleWidgetBoundaryTimer() {
+        widgetBoundaryTimer?.invalidate()
+        widgetBoundaryTimer = nil
+        guard desktopVisible else { return }
+        let nowDate = Date()
+        let now = Int64(nowDate.timeIntervalSince1970)
+        var nextBoundary: Date?
+        if let midnight = Calendar.current.dateInterval(of: .day, for: nowDate)?.end,
+           midnight > nowDate {
+            nextBoundary = midnight
+        }
+        for account in latestSnapshot.accounts {
+            for quota in account.windows where quota.reset > now {
+                let resetDate = Date(timeIntervalSince1970: Double(quota.reset))
+                if nextBoundary == nil || resetDate < nextBoundary! {
+                    nextBoundary = resetDate
+                }
+            }
+        }
+        guard let fireDate = nextBoundary else { return }
+        let delay = max(1, fireDate.timeIntervalSince(nowDate) + 1)
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleWidgetBoundary()
+            }
+        }
+        timer.tolerance = min(5, delay * 0.05)
+        RunLoop.main.add(timer, forMode: .common)
+        widgetBoundaryTimer = timer
+    }
+
+    private func handleWidgetBoundary() {
+        widgetBoundaryTimer = nil
+        guard desktopVisible else { return }
+        widgetDisplay.update(snapshot: latestSnapshot, now: Int64(Date().timeIntervalSince1970))
+        scheduleWidgetBoundaryTimer()
+    }
+
     private func reload() {
-        guard let data = try? Data(contentsOf: Storage.snapshot), lastData != data,
-              let value = try? JSONDecoder().decode(Snapshot.self, from: data) else { return }
+        let path = Storage.snapshot.path
+        guard let stamp = FileStamp.read(path: path), stamp != lastSnapshotStamp else { return }
+        guard let data = try? Data(contentsOf: Storage.snapshot) else { return }
+        lastSnapshotStamp = stamp
+        guard lastData != data else { return }
         lastData = data
-        display.value = value
+        guard let value = try? JSONDecoder().decode(Snapshot.self, from: data) else { return }
+        guard value != latestSnapshot else { return }
+        latestSnapshot = value
         if let today = value.periods.first { shell?.updateTitle(KelvinFormat.status(today.tokens)) }
-        publishWidget(data)
+        let now = Int64(Date().timeIntervalSince1970)
+        if panelVisible { panelDisplay.update(snapshot: value, now: now) }
+        if desktopVisible {
+            widgetDisplay.update(snapshot: value, now: now)
+            scheduleWidgetBoundaryTimer()
+        }
+        publishWidget(value)
     }
 
     private func startDaemon() {
@@ -69,11 +242,15 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
                 self?.startDaemon()
             }
         }
-        do { try task.run(); child = task } catch { display.value.status = "Daemon unavailable" }
+        do { try task.run(); child = task } catch { setStatus("Daemon unavailable") }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         stopping = true
+        panelTimer?.invalidate()
+        panelTimer = nil
+        widgetBoundaryTimer?.invalidate()
+        widgetBoundaryTimer = nil
         source?.cancel()
         if child?.isRunning == true { child?.terminate() }
     }

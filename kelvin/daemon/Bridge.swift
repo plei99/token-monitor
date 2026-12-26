@@ -30,22 +30,79 @@ enum Storage {
 enum Bridge {
     enum Failure: Error { case invalidProjection }
     typealias Project = (UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<UInt8>?, Int) -> UInt64
+    static let iso = ISO8601DateFormatter()
+    private static let precise: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        return formatter
+    }()
+
+    static func seconds(_ value: Any?) -> Int64 {
+        guard let text = value as? String, let date = precise.date(from: text) ?? iso.date(from: text) else { return 0 }
+        return Int64(date.timeIntervalSince1970)
+    }
+
+    // Both Blood exports return zero for a short buffer or an invalid projection.
+    private static var scratch = Data(count: 64 * 1024)
+    private static let lock = NSLock()
+
     static func project<T: Decodable>(_ value: Any, using project: Project) throws -> T {
         let input = try JSONSerialization.data(withJSONObject: value)
-        var buffer = Data(count: 2 * 1024 * 1024)
-        let count = input.withUnsafeBytes { source in
-            buffer.withUnsafeMutableBytes { dest in
-                project(source.bindMemory(to: UInt8.self).baseAddress, source.count,
-                        dest.bindMemory(to: UInt8.self).baseAddress, dest.count)
+        return try lock.withLock {
+            while true {
+                let count = input.withUnsafeBytes { source in
+                    scratch.withUnsafeMutableBytes { dest in
+                        project(source.bindMemory(to: UInt8.self).baseAddress, source.count,
+                                dest.bindMemory(to: UInt8.self).baseAddress, dest.count)
+                    }
+                }
+                if count > 0, count <= scratch.count {
+                    return try JSONDecoder().decode(T.self, from: scratch.prefix(Int(count)))
+                }
+                guard scratch.count < 2 * 1024 * 1024 else { throw Failure.invalidProjection }
+                scratch.count *= 2
             }
         }
-        guard count > 0, count <= buffer.count else { throw Failure.invalidProjection }
-        return try JSONDecoder().decode(T.self, from: buffer.prefix(Int(count)))
+    }
+
+    // Keep malformed field values intact so the policy can reject them. Flatten
+    // valid nested periods with the same precedence used by the Blood cursors.
+    static func compact(_ record: Record, forPolicy: Bool = false) -> Record {
+        var result = Record()
+        result["deviceId"] = record["deviceId"]
+        if forPolicy {
+            result["trackedClients"] = record["trackedClients"]
+            if let windows = record["periodWindows"] as? Record {
+                var keys = Record()
+                for name in ["today", "month"] {
+                    if let window = windows[name] as? Record {
+                        keys[name] = window.filter { $0.key == "key" }
+                    } else { keys[name] = windows[name] }
+                }
+                result["periodWindows"] = keys
+            } else { result["periodWindows"] = record["periodWindows"] }
+        } else {
+            for key in ["updatedAt", "receivedAt", "periodWindows"] { result[key] = record[key] }
+        }
+        if let nested = record["periods"], !(nested is Record) {
+            result["periods"] = nested
+            return result
+        }
+        let source = record["periods"] as? Record ?? record
+        let fields = forPolicy ? ["clients"] : ["totalTokens", "costUsd", "clients", "clientCosts"]
+        for name in ["today", "month", "allTime"] {
+            if let period = source[name] as? Record {
+                var values = Record()
+                for field in fields { values[field] = period[field] }
+                result[name] = values
+            } else { result[name] = source[name] }
+        }
+        return result
     }
 
     static func permits(_ record: Record, replacing old: Record?) -> Bool {
-        guard let input = try? JSONSerialization.data(withJSONObject: ["previous": old ?? [:], "scan": record])
-        else { return false }
+        let pair = ["previous": compact(old ?? [:], forPolicy: true), "scan": compact(record, forPolicy: true)]
+        guard let input = try? JSONSerialization.data(withJSONObject: pair) else { return false }
         return input.withUnsafeBytes {
             kelvin_permits_upload($0.bindMemory(to: UInt8.self).baseAddress, $0.count) == 1
         }
@@ -68,12 +125,6 @@ enum Bridge {
 
     static func accounts(_ records: [Record], local: String, verified: String?, previous: [Account],
                          settings: Record, now: Int64) throws -> [Account] {
-        let iso = ISO8601DateFormatter(), precise = ISO8601DateFormatter()
-        precise.formatOptions.insert(.withFractionalSeconds)
-        func seconds(_ value: Any?) -> Int64 {
-            guard let text = value as? String, let date = precise.date(from: text) ?? iso.date(from: text) else { return 0 }
-            return Int64(date.timeIntervalSince1970)
-        }
         var rows = [Record]()
         for record in records {
             guard let device = record["deviceId"] as? String else { continue }
