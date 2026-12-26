@@ -3,12 +3,12 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleDisplayName</key><string>Kelvin</string>
-    <key>CFBundleExecutable</key><string>Kelvin</string>
-    <key>CFBundleIconFile</key><string>Kelvin.icns</string>
-    <key>CFBundleIdentifier</key><string>io.github.plei99.Kelvin</string>
+    <key>CFBundleDisplayName</key><string>Token Monitor</string>
+    <key>CFBundleExecutable</key><string>Token Monitor</string>
+    <key>CFBundleIconFile</key><string>TokenMonitor.icns</string>
+    <key>CFBundleIdentifier</key><string>io.github.plei99.token-monitor</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleName</key><string>Kelvin</string>
+    <key>CFBundleName</key><string>Token Monitor</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0.0</string>
     <key>CFBundleVersion</key><string>1</string>
@@ -21,9 +21,9 @@
         <key>MallocSpaceEfficient</key><string>1</string>
     </dict>
     <key>NSDocumentsFolderUsageDescription</key>
-    <string>Kelvin reads local coding tool logs to count token usage.</string>
+    <string>Token Monitor reads local coding tool logs to count token usage.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Kelvin connects to your configured Token Monitor Hub to sync usage across your Macs.</string>
+    <string>Token Monitor connects to your configured Hub to sync usage across your Macs.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key><true/>

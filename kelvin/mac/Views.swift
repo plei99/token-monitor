@@ -215,7 +215,7 @@ struct KelvinPanel: View {
 
     @ViewBuilder private func overview(now: Int64) -> some View {
         HStack {
-            Text("Σ.").font(.heading(19)).foregroundStyle(palette.blue).accessibilityLabel("Kelvin")
+            Text("Σ.").font(.heading(19)).foregroundStyle(palette.blue).accessibilityLabel("Token Monitor")
             Spacer()
             tabs(["Day", "Month", "All time"], selected: periodIndex) { periodIndex = $0 }
                 .frame(width: 175)

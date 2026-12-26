@@ -384,7 +384,7 @@ final class Runtime {
             }
             return 0
         } catch {
-            fputs("Kelvin could not project or save the current snapshot.\n", stderr)
+            fputs("Token Monitor could not project or save the current snapshot.\n", stderr)
             return 1
         }
     }

@@ -30,7 +30,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         self.widgetView = widget
         self.refresh = refresh
         super.init()
-        self.panel.title = "Kelvin"
+        self.panel.title = "Token Monitor"
         self.panel.level = .popUpMenu
         self.panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         self.panel.delegate = self
@@ -46,12 +46,12 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.accessory)
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item = status
-        status.autosaveName = "Kelvin"
+        status.autosaveName = "TokenMonitor"
         if let button = status.button {
             button.target = self
             button.action = #selector(pressed)
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
-            button.toolTip = "Kelvin · Right-click for options"
+            button.toolTip = "Token Monitor · Right-click for options"
             button.setAccessibilityHelp("Show usage. Control-click for options.")
             button.setAccessibilityCustomActions([
                 NSAccessibilityCustomAction(name: "Options") { [weak self] in
@@ -98,7 +98,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         guard next != self.title || button.title != next else { return }
         self.title = next
         button.title = next
-        button.setAccessibilityLabel("Kelvin, \(next)")
+        button.setAccessibilityLabel("Token Monitor, \(next)")
         if panelVisible { positionPanel() }
     }
 
@@ -175,7 +175,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     private func ensureDesktop() -> DesktopPanel {
         if let desktop { return desktop }
         let panel = DesktopPanel(view: widgetView, size: NSSize(width: 324, height: 184))
-        panel.title = "Kelvin widget"
+        panel.title = "Token Monitor widget"
         panel.level = .init(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         panel.isMovable = true
@@ -236,7 +236,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         add(state == .requiresApproval ? "Approve Open at Login…" : "Open at Login",
             #selector(toggleLogin), enabled: state == .enabled)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Kelvin", action: #selector(NSApplication.terminate(_:)),
+        menu.addItem(withTitle: "Quit Token Monitor", action: #selector(NSApplication.terminate(_:)),
                      keyEquivalent: "q").target = NSApp
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }

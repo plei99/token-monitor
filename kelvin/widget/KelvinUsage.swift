@@ -118,7 +118,7 @@ struct UsageView: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Kelvin").font(.headline)
+                    Text("Token Monitor").font(.headline)
                     Text("Open the menu bar app to sync usage.").foregroundStyle(muted)
                 }
             }
@@ -187,7 +187,7 @@ struct KelvinUsage: Widget {
         StaticConfiguration(kind: WidgetReading.kind, provider: Provider()) { entry in
             UsageEntryView(entry: entry)
         }
-        .configurationDisplayName("Kelvin")
+        .configurationDisplayName("Token Monitor")
         .description("Today’s token spend and remaining quotas.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }

@@ -17,7 +17,7 @@ team=${KELVIN_TEAM_ID:-}
 group=${KELVIN_APP_GROUP:-}
 profile=${KELVIN_HOST_PROFILE:-}
 id=$(plutil -extract CFBundleIdentifier raw -o - kelvin/Info.plist)
-dest="$root/dist/Kelvin.app"
+dest="$root/dist/Token Monitor.app"
 if [[ -e $dest || -L $dest ]]; then
     [[ ! -L $dest && $(plutil -extract CFBundleIdentifier raw -o - "$dest/Contents/Info.plist") == "$id" ]] ||
         die "Will not overwrite an unrelated bundle at $dest."
@@ -25,7 +25,7 @@ fi
 mkdir -p tmp/kelvin-build dist
 scratch=$(mktemp -d "$root/tmp/kelvin-build/host.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
-app="$scratch/Kelvin.app"
+app="$scratch/Token Monitor.app"
 contents="$app/Contents"
 info="$contents/Info.plist"
 fonts="$contents/Resources/Fonts"
@@ -41,7 +41,7 @@ echo "Compiling Blood core"
 echo "Linking native macOS host"
 xcrun swiftc -swift-version 5 -O -parse-as-library -target arm64-apple-macos14.0 \
     -import-objc-header "$scratch/Kelvin.h" kelvin/{mac,collector,limits,daemon}/*.swift \
-    kelvin/widget/HostBridge.swift "$scratch/libKelvin.a" -o "$contents/MacOS/Kelvin"
+    kelvin/widget/HostBridge.swift "$scratch/libKelvin.a" -o "$contents/MacOS/Token Monitor"
 
 # Prefer the existing vendored helper. A fresh checkout needs no Node installation.
 scanner=node_modules/@tokscale/cli-darwin-arm64/bin/tokscale
@@ -77,7 +77,7 @@ for size in 16 32 128 256 512; do
     sips -Z "$size" assets/icon.png --out "$icons/icon_${size}x${size}.png" >/dev/null
     sips -Z "$((size * 2))" assets/icon.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
-iconutil -c icns "$icons" -o "$contents/Resources/Kelvin.icns"
+iconutil -c icns "$icons" -o "$contents/Resources/TokenMonitor.icns"
 
 # The live desktop panel works with ad-hoc signing. WidgetKit needs an App Group.
 sign_args=()

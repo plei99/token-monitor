@@ -10,7 +10,7 @@ enum Storage {
         .appendingPathComponent("Library/Application Support", isDirectory: true)
 #endif
     static let original = support.appendingPathComponent("Token Monitor", isDirectory: true)
-    static let directory = support.appendingPathComponent("Token Monitor Kelvin", isDirectory: true)
+    static let directory = support.appendingPathComponent("Token Monitor Native", isDirectory: true)
     static let snapshot = directory.appendingPathComponent("snapshot.json")
     static let refresh = directory.appendingPathComponent("refresh")
     static func prepare() throws {

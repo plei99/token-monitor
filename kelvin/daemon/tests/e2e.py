@@ -67,7 +67,7 @@ def scanner_report(day, month, total):
 def exercise(worker, home, server):
     original = home / "Token Monitor"
     original.mkdir()
-    snapshot = home / "Token Monitor Kelvin" / "snapshot.json"
+    snapshot = home / "Token Monitor Native" / "snapshot.json"
     settings = {"hubMode": "client", "clients": "claude", "limitsEnabled": False,
                 "deviceId": LOCAL, "hubUrl": f"http://127.0.0.1:{server.server_port}"}
     (original / "settings.json").write_text(json.dumps(settings))
