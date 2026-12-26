@@ -77,7 +77,7 @@ html.notch-black .edge-dock-root[data-surface="notch"] .edge-dock-shape {
 
 
 /* ---- Collapsed: adaptive readings ------------------------------------------ */
-.notch-reading-unit { margin-left: 3px; font: 500 10px/1 var(--ui-font, ui-monospace, monospace); color: var(--muted); }
+.notch-reading-unit { margin-left: 3px; font: 500 10px/1 var(--ui-font, Figtree, system-ui, sans-serif); color: var(--muted); }
 .notch-reading[data-tone="alert"] .notch-text-run { color: var(--red); }
 .notch-activity { gap: 4px; }
 .notch-activity-count { font-weight: 600; }
@@ -134,7 +134,7 @@ html.notch-black .edge-dock-root[data-surface="notch"].is-notch-resting .edge-do
   --notch-band-height: 34px; --notch-gap-width: 0px; --notch-page-gap: 40px;
   --notch-ink: var(--text); --notch-dim: var(--muted); --notch-faint: color-mix(in srgb, var(--muted) 82%, transparent);
   --notch-rule: rgba(var(--overlay-rgb), .085); --notch-fill: rgba(var(--overlay-rgb), .055); --notch-fill-strong: rgba(var(--overlay-rgb), .13);
-  --notch-ui: var(--ui-font, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+  --notch-ui: var(--ui-font, Figtree, system-ui, sans-serif);
   --notch-display: var(--display-font, var(--notch-ui));
   --notch-spring: cubic-bezier(.3, 1.2, .4, 1);
   --notch-ease: cubic-bezier(.2, .8, .2, 1);

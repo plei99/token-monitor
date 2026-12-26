@@ -192,7 +192,7 @@ test('built-in themes and reset clear author tokens atomically; individual color
   assert.deepEqual(h.saved[2], { themeColors: { accent: '#123456' } });
   await h.context.selectThemePreset('system');
   assert.deepEqual(h.saved[3], { macGlassFollowSystem: true });
-  for (const [preset, bg] of [['dark', '#121212'], ['light', '#ffffff']]) {
+  for (const [preset, bg] of [['dark', '#0b121b'], ['light', '#f9fbfe']]) {
     await h.context.selectThemePreset(preset);
     assert.equal(h.saved.at(-1).macGlassFollowSystem, false);
     assert.deepEqual(h.saved.at(-1), { macGlassFollowSystem: false, themeBase: preset, themeColors: h.saved.at(-1).themeColors, pluginSkinRef: null });

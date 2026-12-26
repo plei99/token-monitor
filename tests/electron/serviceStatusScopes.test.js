@@ -135,9 +135,10 @@ test('MiniMax exposes independent China and international status and fetch prefe
 
 test('status settings and pre-fetch rows match the main provider labels and links', () => {
   const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  const declaration = app.match(/const SERVICE_STATUS_PLACEHOLDERS = (\[[\s\S]*?\n\]);/)[1];
-  const rows = JSON.parse(JSON.stringify(vm.runInNewContext(declaration)));
-  assert.deepEqual(rows, SERVICE_STATUS_PROVIDERS.map(({ id, label, pageUrl }) => ({ id, label, pageUrl })));
+  const declaration = app.match(/const SERVICE_STATUS_PLACEHOLDERS = (\[[\s\S]*?\n\]\.filter\(window\.TokenMonitorToolProfile\.supportsService\));/)[1];
+  const profile = require('../../src/shared/toolProfile');
+  const rows = JSON.parse(JSON.stringify(vm.runInNewContext(declaration, { window: { TokenMonitorToolProfile: profile } })));
+  assert.deepEqual(rows, SERVICE_STATUS_PROVIDERS.filter(profile.supportsService).map(({ id, label, pageUrl }) => ({ id, label, pageUrl })));
 });
 
 test('status defaults follow README tool order and preserve saved custom ordering', () => {

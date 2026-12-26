@@ -3,7 +3,7 @@
 const { execFileSync } = require('node:child_process');
 const { clientSourceChecks } = require('../shared/clientSourceObservations');
 const { CLIENT_LABELS } = require('../shared/clientCatalog');
-const { clientsCsvForSetting } = require('../shared/clientTracking');
+const { clientsCsvForSetting } = require('../shared/collectionProfile');
 const { seedAgentClients } = require('./seedClients');
 const { normalizeHubUrl } = require('./settings');
 
@@ -64,7 +64,7 @@ async function doctor(settings) {
   if (process.stdout.isTTY) console.log(require('./brand').agentTitle() + '  Agent diagnostics\n');
   console.log(`Node ${process.version}  ·  Device ${deviceId}`);
   console.log(`Hub ${normalizeHubUrl(hubUrl) || '(invalid URL)'}  ·  Secret ${secret ? 'set' : 'unset'}`);
-  const csv = selectedClients?.join(',') ?? seedAgentClients(clientsCsvForSetting(clients), { persist: false });
+  const csv = clientsCsvForSetting(selectedClients?.join(',') ?? seedAgentClients(clientsCsvForSetting(clients), { persist: false }));
   console.log('Local sources: ' + (detectedTools(csv).join(', ') || 'none detected for tracked tools'));
   let failed = false;
   try {

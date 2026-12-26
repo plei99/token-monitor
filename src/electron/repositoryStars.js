@@ -1,7 +1,7 @@
 // @ts-check
 'use strict';
 
-const REPOSITORY_API_URL = 'https://api.github.com/repos/Javis603/token-monitor';
+const REPOSITORY_API_URL = 'https://api.github.com/repos/plei99/token-monitor';
 const REQUEST_TIMEOUT_MS = 10 * 1000;
 // The count only decorates the About card's GitHub button, so it is asked for
 // when General settings opens and then reused. Unauthenticated REST calls share

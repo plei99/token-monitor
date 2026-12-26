@@ -5,15 +5,17 @@
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorFontSettings = api;
 })(typeof window !== 'undefined' ? window : null, function createFontSettingsApi() {
-  const DEFAULT_INTERFACE_FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
-  const DEFAULT_DASHBOARD_INTERFACE_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-  const DEFAULT_DISPLAY_FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif';
+  const DEFAULT_INTERFACE_FONT = 'Figtree, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
+  const DEFAULT_DASHBOARD_INTERFACE_FONT = DEFAULT_INTERFACE_FONT;
+  const DEFAULT_DISPLAY_FONT = '"Bricolage Grotesque", Figtree, system-ui, sans-serif';
+  const LEGACY_DISPLAY_FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif';
   const SYSTEM_UI_FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   const WINDOWS_SIMPLIFIED_HAN_FONTS = '"Token Monitor Noto Sans SC", "Token Monitor YaHei UI"';
   const FONT_PRESETS = Object.freeze({
     app: '',
     system: SYSTEM_UI_FONT,
-    mono: DEFAULT_INTERFACE_FONT
+    mono: MONO_FONT
   });
   const TEXT_SIZE_SCALES = Object.freeze({ standard: 1, larger: 1.1, largest: 1.2 });
 
@@ -56,7 +58,7 @@
     const hanPrefix = windowsHanFontPrefix(options);
     const interfaceFont = normalizeFontFamily(source.interfaceFontFamily) || hanPrefix + interfaceDefault;
     const displayPreference = normalizeFontFamily(source.displayFontFamily);
-    const displayFont = displayPreference === DEFAULT_DISPLAY_FONT
+    const displayFont = [DEFAULT_DISPLAY_FONT, LEGACY_DISPLAY_FONT].includes(displayPreference)
       ? hanPrefix + DEFAULT_DISPLAY_FONT
       : displayPreference || interfaceFont;
     return { interfaceFont, displayFont };
@@ -64,7 +66,7 @@
 
   function presetForFontFamily(value, role = 'interface') {
     const normalized = normalizeFontFamily(value);
-    if (role === 'display' && normalized === DEFAULT_DISPLAY_FONT) return 'app';
+    if (role === 'display' && [DEFAULT_DISPLAY_FONT, LEGACY_DISPLAY_FONT].includes(normalized)) return 'app';
     for (const [preset, family] of Object.entries(FONT_PRESETS)) {
       if (role === 'display' && preset === 'app') continue;
       if (normalized === family) return preset;

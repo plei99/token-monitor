@@ -9,7 +9,7 @@
     root?.TokenMonitorSubscriptionDisplay,
     root?.TokenMonitorSubscriptionText,
     root?.TokenMonitorSubscriptionUi,
-    root?.TokenMonitorLimitProviders
+    root?.TokenMonitorToolProfile
   );
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (root) root.TokenMonitorDashboardSubscriptionsDrawer = api;

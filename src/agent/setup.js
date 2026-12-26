@@ -4,7 +4,7 @@ const { defaultDeviceId } = require('../shared/config');
 const { preferencesPrompt } = require('./preferences');
 const { command, withArgs } = require('./command');
 const { agentTitle } = require('./brand');
-const { KNOWN_CLIENT_LIST, CLIENT_IDS, DEFAULT_CLIENT_IDS } = require('../shared/clientCatalog');
+const { KNOWN_CLIENT_LIST, CLIENT_IDS, DEFAULT_CLIENT_IDS } = require('../shared/toolProfile');
 const { checkHub, detectedTools } = require('./diagnostics');
 const { DEFAULT_HUB, normalizeHubUrl, saveSettings } = require('./settings');
 
@@ -60,7 +60,7 @@ async function chooseTools(ui, saved) {
   if (mode === 'custom') {
     clients = await ui.multiselect({
       message: 'Select tools', required: true, maxItems: 10,
-      initialValues: saved?.clients || [],
+      initialValues: saved?.clients?.filter(id => CLIENT_IDS.includes(id)) || [],
       options: KNOWN_CLIENT_LIST.map(({ id, label }) => ({
         value: id, label, hint: detected.includes(label) ? 'detected' : undefined
       }))

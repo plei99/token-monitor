@@ -171,11 +171,10 @@ export const SHARED_DATA_ARTIFACT_FILES = Object.freeze([
 ]);
 
 /**
- * Curated accent swatches aligned with Token Monitor v0.109+'s hue-free
- * monochrome default (`#ecebe8` dark / `#1f1e1c` light), plus optional accents.
+ * Keep the original default swatch ID for saved selections.
  */
 export const ONBOARDING_ACCENT_SWATCHES: readonly OnboardingAccentSwatch[] = Object.freeze([
-  Object.freeze({ id: 'monochrome', hex: '#ecebe8', lightHex: '#1f1e1c', isDefault: true }),
+  Object.freeze({ id: 'monochrome', hex: '#86b0ff', lightHex: '#0655e6', isDefault: true }),
   Object.freeze({ id: 'blue', hex: '#3b8eff', lightHex: '#2563eb', isDefault: false }),
   Object.freeze({ id: 'mint', hex: '#b7ead4', lightHex: '#18794e', isDefault: false }),
   Object.freeze({ id: 'iris', hex: '#a78bfa', lightHex: '#7c3aed', isDefault: false }),

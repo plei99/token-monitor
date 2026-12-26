@@ -17,7 +17,7 @@
     isNode ? require('../../../shared/sessionLive') : win?.TokenMonitorSessionLive,
     isNode ? require('../../../shared/clientCatalog') : win?.TokenMonitorClientCatalog,
     isNode ? require('../fixedPeriodRanges') : win?.TokenMonitorFixedPeriodRanges,
-    isNode ? require('../../../shared/limits/providers') : win?.TokenMonitorLimitProviders,
+    isNode ? require('../../../shared/toolProfile') : win?.TokenMonitorToolProfile,
     isNode ? require('../../../shared/limits/usageItems') : win?.TokenMonitorLimitUsageItems,
     isNode ? require('../limits/providerOrder') : win?.TokenMonitorLimitProviderOrder,
     isNode ? require('../tokenRatePresentation') : win?.TokenMonitorTokenRate,
@@ -989,7 +989,7 @@
       const pid = String(p?.provider || '').trim().toLowerCase();
       if (pid && !knownOptionIds.has(pid)) {
         knownOptionIds.add(pid);
-        providerOptions.push({ id: pid, label: p.provider });
+        providerOptions.push({ id: pid, label: limitProvidersApi?.LIMIT_PROVIDER_LABELS?.[pid] || p.provider });
       }
     }
 

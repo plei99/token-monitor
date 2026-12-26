@@ -1,3 +1,5 @@
+@import url("type.css");
+
 /* These local faces are limited to Han ideographs so the existing CSS stack
    still supplies Latin text, numbers, and punctuation. */
 @font-face {
@@ -52,6 +54,9 @@
 :root {
   color-scheme: dark;
   --ui-text-scale: 1;
+  --surface-radius: 12px;
+  --ui-font: Figtree, system-ui, sans-serif;
+  --display-font: "Bricolage Grotesque", Figtree, system-ui, sans-serif;
   font-size: calc(16px * var(--ui-text-scale));
   --glass-rgb: 48, 52, 56;
   /* Surface overlays + borders are "light on dark" by default. A light theme
@@ -64,6 +69,8 @@
   --panel-rgb: 16, 21, 30;
   --sunken-rgb: 4, 8, 13;
   --glass-alpha: 0.68;
+  --panel-wash: linear-gradient(155deg, light-dark(transparent, rgb(87 132 197 / 9%)), transparent 48%),
+    rgba(var(--glass-rgb), calc(.84 + .16 * var(--glass-alpha)));
   --line-alpha: 0.138;
   --line-strong-alpha: 0.238;
   --control-alpha: 0.049;
@@ -98,7 +105,7 @@
   --chart-heat-2-rgb: 120, 190, 255;
   --chart-heat-3-rgb: 150, 210, 255;
   --chart-heat-4-rgb: 180, 230, 255;
-  --orange: #f4a073;
+  --orange: light-dark(#974400, #f4a073);
   --purple: #b394f4;
   --yellow: #f1d973;
   --red: #f47788;
@@ -196,7 +203,7 @@ html, body {
   background: transparent;
   border-radius: 14px;
   color: var(--text);
-  font-family: var(--ui-font, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+  font-family: var(--ui-font, Figtree, system-ui, sans-serif);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -225,6 +232,7 @@ input, textarea, [contenteditable="true"] {
   isolation: isolate;
   border-radius: 14px;
   clip-path: inset(0 round 14px);
+  --glass: var(--panel-wash);
   background: var(--glass);
   box-shadow: 0 22px 55px var(--shadow);
   /* No backdrop-filter: the window is transparent, so a blur here samples only
@@ -266,10 +274,9 @@ html.native-reduced-transparency .shell.has-custom-background::before {
 }
 .background-image-actions button:hover { border-color: var(--line-strong); }
 .background-image-actions button:disabled { opacity: 0.5; cursor: default; }
-/* Native macOS material supplies the window backdrop. Keep the app's own
-   outer shell clear so it does not stack a second tint or shadow over it. */
+/* Native material supplies the blur behind the tinted surface. */
 html.native-liquid-glass .shell,
-body.native-liquid-glass .shell,
+body.native-liquid-glass .shell { background: var(--panel-wash); box-shadow: none; }
 html.native-liquid-glass .floating-bubble-tab,
 body.native-liquid-glass .floating-bubble-tab {
   background: transparent;
@@ -431,7 +438,8 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   font-size: clamp(13px, 4.5vw, 16px);
   font-weight: 700;
   line-height: 1.12;
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.35);
+  font-family: var(--display-font);
+  letter-spacing: -.025em;
 }
 .app-title-text {
   min-width: 0;
@@ -441,6 +449,7 @@ body.is-windows.floating-bubble-collapsed-right .floating-bubble-tab {
   text-overflow: ellipsis;
 }
 .app-title-mark {
+  color: var(--accent);
   display: none;
   font-weight: 700;
   line-height: 1;
@@ -4576,8 +4585,8 @@ input.tm-ui-input:focus,
   min-width: 0;
   padding-inline: 0;
   white-space: nowrap;
-  /* Fit the five-character monospace labels in equal cells at any zoom. */
-  font-size: min(0.5625rem, calc((100cqw - (var(--period-count) - 1) * 2px) / var(--period-count) / 3.1));
+  /* Fit the longest period label at any zoom. */
+  font-size: min(0.6875rem, calc((100cqw - (var(--period-count) - 1) * 2px) / var(--period-count) / 3.1));
   border-inline-width: 0;
 }
 @media (max-width: 239px) and (height >= 134px) {
@@ -4634,8 +4643,8 @@ input.tm-ui-input:focus,
 }
 .total-panel {
   /* The gaps double as the room a rolling number may fade into (below). */
-  --total-number-gap: 8px;
-  --total-cost-gap: 6px;
+  --total-number-gap: 3px;
+  --total-cost-gap: 4px;
   --token-number-fade-top: var(--total-number-gap);
   /* + the cost line's own leading above its ink. */
   --token-number-fade-bottom: calc(var(--total-cost-gap) + 1px);
@@ -4662,7 +4671,8 @@ input.tm-ui-input:focus,
   color: var(--number);
   font-family: var(--display-font, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif);
   font-weight: 500;
-  font-size: clamp(30px, 11vw, 46px);
+  font-size: clamp(29px, 10.4vw, 44px);
+  letter-spacing: -.018em;
   line-height: 1.05;
   /* Equal-width digits so the counting animation does not wobble the number's
      width (and shove the compact chip) frame to frame. */
@@ -4999,11 +5009,11 @@ input.tm-ui-input:focus,
 .home-module-label {
   overflow: hidden;
   color: var(--text);
-  font-size: 0.6875rem;
+  font-size: 0.875rem;
   font-weight: 600;
   line-height: 1.2;
   text-overflow: ellipsis;
-  text-transform: uppercase;
+  font-family: var(--display-font);
   white-space: nowrap;
 }
 .home-module-jump {
@@ -5445,12 +5455,10 @@ input.tm-ui-input:focus,
   inherits: true;
   initial-value: transparent;
 }
-/* Monochrome Home: one neutral ink for every meter, brightening to a lit
-   tail; status recolours the fill (nearly out) and the reading. Vendor
-   colours set the bar inline. */
+/* Home uses the theme accent unless a status or vendor colour applies. */
 .home-limit-track {
-  --home-limit-bar: var(--text);
-  --home-limit-tail: light-dark(var(--text), #fff);
+  --home-limit-bar: var(--accent);
+  --home-limit-tail: var(--accent);
   --home-limit-glow: light-dark(color-mix(in srgb, var(--home-limit-bar) 25%, transparent),
     color-mix(in srgb, var(--home-limit-bar) 55%, transparent));
   position: relative;
@@ -6914,7 +6922,6 @@ input.tm-ui-input:focus,
 .limit-meta.has-refresh {
   display: flex;
   align-items: center;
-  /* One monospace space, as if the icon were the next word of the line. */
   gap: 0.6em;
   overflow: visible;
 }
@@ -8027,7 +8034,7 @@ html.is-windows .limit-live-badge {
 .live-rate-card {
   --live-rate-card-padding: 12px 14px 10px;
   gap: 10px;
-  font-family: var(--ui-font, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+  font-family: var(--ui-font, Figtree, system-ui, sans-serif);
   font-size: 11px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
@@ -8489,17 +8496,16 @@ html.native-material-opaque .content-blur-surface { --popup-surface-alpha: 1; }
 html.native-liquid-glass {
   --liquid-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -1px 0 rgba(255, 255, 255, 0.035);
 }
-html.native-liquid-glass :is(.tabs, .tab, .tab-indicator, .tool-detail-footer, #utilityActions button, .update-pill-action) {
+html.native-liquid-glass :is(.tool-detail-footer, .update-pill-action) {
   border-radius: 999px;
 }
-html.native-liquid-glass :is(.tabs, .tab-indicator, .tool-detail-footer, #utilityActions button:not(.is-refreshing, .is-refreshed, .is-refresh-error), .update-pill-action, .view-switcher-current, .view-switcher-disclosure) {
+html.native-liquid-glass :is(.tool-detail-footer, .update-pill-action) {
   box-shadow: var(--liquid-glass-specular);
 }
 html.native-liquid-glass :is(.tabs, .tab-indicator, .tool-detail-footer, #utilityActions button, .view-switcher-current, .view-switcher-disclosure) {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-html.native-liquid-glass .tab-indicator { background: rgba(var(--overlay-rgb), 0.11); }
 /* The update button joins the capsule rules above; only its download progress,
    drawn along the button outline, needs the capsule path spelled out. */
 html.native-liquid-glass .update-pill-progress-bar {
@@ -9059,7 +9065,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 #thirdpartyTotalPathInput,
 #thirdpartyCurrencyInput,
 #thirdpartyDivisorInput {
-  font-family: monospace;
+  font-family: inherit;
 }
 .link-button {
   background: none;
@@ -9764,7 +9770,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   min-width: max-content;
   color: var(--text);
   text-align: right;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: inherit;
   font-variant-numeric: tabular-nums;
   opacity: 0.85;
 }
@@ -9817,12 +9823,12 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .accordion-pct {
   font-size: 0.625rem;
   opacity: 0.6;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: inherit;
 }
 .accordion-value {
   flex: 0 0 auto;
   color: var(--text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: inherit;
   font-variant-numeric: tabular-nums;
   opacity: 0.85;
   text-align: right;
@@ -9980,7 +9986,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
   width: 100%;
   box-sizing: border-box;
   height: 30px;
-  font-family: monospace;
+  font-family: inherit;
   font-size: 0.75rem;
 }
 .opencode-empty {
@@ -10370,7 +10376,7 @@ html.native-liquid-glass .view-switcher-menu-item { border-radius: 9px; }
 .opencode-add-body textarea {
   width: 100%;
   box-sizing: border-box;
-  font-family: monospace;
+  font-family: inherit;
   font-size: 0.75rem;
 }
 
@@ -13531,3 +13537,89 @@ body.floating-bubble-collapsed-right .subscription-sheet-host.is-open .subscript
 #subscriptionAddDetails.subscription-sheet .subs-editor[data-step="picker"] .subs-picker > .settings-list-search { margin-right: 44px; }
 #subscriptionAddDetails.subscription-sheet > .subscription-add-body:has(.subs-editor[data-step="picker"]) { padding-bottom: 14px; }
 #subscriptionAddDetails.subscription-sheet .subs-editor-footer { margin: 0 -14px; padding: 10px 14px 14px; }
+
+/* Compact usage window. The selected period and quota window share a baseline. */
+html .shell .titlebar .tabs,
+html .shell .titlebar .tabs :is(.tab, .tab-indicator),
+html .shell .footer #viewSwitcher button,
+html .shell .footer #utilityActions .settings-icon-button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+.titlebar .tabs .tab {
+  font-size: .6875rem;
+  font-weight: 600;
+  text-transform: lowercase;
+}
+.titlebar .tab::first-letter { text-transform: uppercase; }
+html .shell .titlebar .tabs .tab-indicator { border-bottom: 2px solid var(--accent); bottom: 0; }
+.titlebar .tab:is(.active, :hover),
+.footer #viewSwitcher button,
+.footer #utilityActions .settings-icon-button { color: var(--accent); }
+.footer #viewSwitcher .view-switcher-current { padding-inline: 0; font-size: .75rem; font-weight: 650; }
+.footer .view-switcher-current .view-switcher-icon { display: none; }
+.footer #viewSwitcher button:hover { color: var(--text); }
+.total-panel .total-number { font-family: var(--ui-font); font-weight: 580; }
+.total-panel .label-row { color: var(--muted); font-size: .75rem; font-weight: 560; }
+.total-panel .cost { font-size: .875rem; font-weight: 550; color: var(--muted); }
+.limits-panel { gap: 13px; padding-inline: 2px; }
+.limits-panel .limit-row { gap: 7px; }
+.limits-panel > .limit-row {
+  border: 0;
+  padding: 0 0 10px;
+  box-shadow: 0 1px var(--line);
+}
+.limits-panel > .limit-row:last-child { box-shadow: none; }
+.limits-panel .limit-name {
+  font: 650 .9375rem/1.15 var(--display-font);
+  letter-spacing: -.01em;
+}
+.limits-panel .limit-account-row .limit-name {
+  font: 600 .75rem/1.25 var(--ui-font);
+  letter-spacing: normal;
+}
+.limits-panel .limit-account-row + .limit-account-row { margin-top: 9px; padding-top: 9px; }
+.limits-panel :is(.limit-meta, .limit-plan, .limit-reset) { font-size: .6875rem; color: var(--muted); }
+.limits-panel .limit-window { gap: 4px; }
+.limits-panel .limit-window-text { font-size: .75rem; gap: 4px; }
+.limits-panel .limit-window-text span:last-child { font-weight: 650; }
+.limits-panel .limit-windows { column-gap: 15px; }
+.limits-panel .limit-meter { height: 5px; }
+.limits-panel :is(.limit-meter, .limit-meter-fill) { border-radius: min(3px, var(--surface-radius)); }
+.limits-panel .limit-row[data-limit-history]:is(:hover, :focus-visible, .is-history-active) .limit-meter {
+  filter: saturate(1.25);
+}
+.limits-panel .limit-row[data-limit-history]:is(:hover, :focus-visible, .is-history-active) .limit-name-title {
+  color: var(--accent);
+}
+.settings-panel :is(.settings-group, .settings-section, .settings-card),
+.view-switcher-menu, .select-control-popup { border-radius: var(--surface-radius); }
+.settings-panel .settings-item-title { font-weight: 600; }
+.settings-panel .settings-item-desc { line-height: 1.4; }
+:is(button, a, [role="button"]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Align percentage rows on the same scale across accounts. Leave credit,
+   grouped and plugin layouts free to size their own detail fields. */
+@media (min-width: 310px) {
+  .limits-panel .limit-windows > .limit-window:has(> .limit-window-text > [data-limit-motion-value]):not(:has(.limit-reset-split)) {
+    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto;
+    align-items: baseline;
+    column-gap: 12px;
+
+    & > .limit-window-text { display: contents; }
+    & > .limit-window-text > span:first-child { font-weight: 550; }
+    & > .limit-window-text > [data-limit-motion-value] { grid-area: 1 / 3; text-align: right; min-width: 4.3em; }
+    & > .limit-reset { grid-area: 1 / 2; }
+    & > .limit-meter { grid-column: 1 / -1; }
+  }
+}
+
+/* Leave the entire scroll area to the active settings section. */
+.shell.settings-open > :is(.total-panel, .limits-panel, .home-panel, .fixed-period-message) { display: none; }
+.shell.settings-open > .settings-panel { flex: 1 1 auto; grid-auto-rows: max-content; align-content: start; }
+.settings-panel .tool-preference-main .tool-preference-name { white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }
+.settings-panel .settings-page-card { border-radius: var(--surface-radius); }

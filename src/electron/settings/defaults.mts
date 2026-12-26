@@ -1,5 +1,5 @@
 import { defaultCollectionPreferences } from './collection.mts';
-import clientTracking from '../../shared/clientTracking.js';
+import clientTracking from '../../shared/collectionProfile.js';
 import collector from '../../shared/collector.js';
 import currency from '../../shared/currency.js';
 import fontSettingsApi from '../../shared/fontSettings.js';
@@ -13,7 +13,8 @@ import homeModules from '../renderer/homeModulePreferences.js';
 import viewDisplay from '../renderer/viewDisplayPreferences.js';
 import syncContent from '../syncContentRuntime.js';
 
-const { normalizeLimitsRefreshMode, normalizeLimitsRefreshMs, parseBoolean, parseLimitProviders } = limits;
+const { normalizeLimitsRefreshMode, normalizeLimitsRefreshMs, parseBoolean } = limits;
+const { parseLimitProviders } = clientTracking;
 
 export const HUB_DEFAULT_PORT = 17321;
 export const HOME_LIMIT_ACCOUNT_COUNT_DEFAULT = 3;

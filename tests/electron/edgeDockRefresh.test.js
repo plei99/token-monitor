@@ -746,7 +746,7 @@ test('Settings gets completed local quotas before Host, iCloud, or cold Client s
         } }
       }
     });
-    vm.runInContext(app.slice(app.indexOf('function settingsLocalDeviceLimitsProviders('), app.indexOf('function renderWorkbuddyStatus(')), renderer);
+    vm.runInContext(app.slice(app.indexOf('function settingsLocalDeviceLimitsProviders('), app.indexOf('function renderAntigravityStatus(')), renderer);
     vm.runInContext(app.slice(app.indexOf('function setLimitProbes('), app.indexOf('let limitProbesPushed')), renderer);
     /** @type {Timer[]} */
     const microtasks = [];

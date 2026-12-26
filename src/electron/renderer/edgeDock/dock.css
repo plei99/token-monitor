@@ -25,7 +25,7 @@ html, body.edge-dock {
   color: var(--text);
   /* Body text follows the widget's interface font, as the Limits view does;
      only headline figures use the display font (see below). */
-  font-family: var(--ui-font, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+  font-family: var(--ui-font, Figtree, system-ui, sans-serif);
   font-variant-numeric: tabular-nums;
 }
 /* Pause perpetual animations while a retained surface sits at opacity: 0. */

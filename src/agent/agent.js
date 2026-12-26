@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadDotEnv, parseArgs, pidFilePath } = require('../shared/config');
 const { appVersion } = require('../shared/appVersion');
-const { clientsCsvForSetting } = require('../shared/clientTracking');
+const { clientsCsvForSetting, parseLimitProviders } = require('../shared/collectionProfile');
 const { resolveSettings } = require('./settings');
 const { seedAgentClients } = require('./seedClients');
 const { normalizeHistoryIntervalMs } = require('../shared/collector');
@@ -13,8 +13,7 @@ const { SYNC_WEEK_STARTS_ON } = require('../shared/fixedRangeSync');
 const {
   normalizeLimitsRefreshMode,
   normalizeLimitsRefreshMs,
-  parseBoolean,
-  parseLimitProviders
+  parseBoolean
 } = require('../shared/limits/collector');
 const { createSyncPayloadUploader } = require('../shared/syncPayload');
 const postSyncPayload = createSyncPayloadUploader();
@@ -76,9 +75,9 @@ const watchEnabled = parseBoolean(args.watch ?? process.env.TOKEN_MONITOR_WATCH 
 const watchDebounceMs = Number(args.watchDebounceMs || process.env.TOKEN_MONITOR_WATCH_DEBOUNCE_MS || 1500);
 // A wizard selection uses today's individual identities. Only legacy CSVs
 // need the one-time migration for tools that used to share a client ID.
-const clients = settings.selectedClients?.join(',') ?? seedAgentClients(clientsCsvForSetting(settings.clients), {
+const clients = clientsCsvForSetting(settings.selectedClients?.join(',') ?? seedAgentClients(clientsCsvForSetting(settings.clients), {
   persist: !dryRun
-});
+}));
 const allTimeSince = String(args.since || args.allTimeSince || process.env.TOKEN_MONITOR_ALL_TIME_SINCE || '2024-01-01');
 const commandTimeoutMs = Number(args.timeoutMs || process.env.TOKEN_MONITOR_TOKSCALE_TIMEOUT_MS || 120 * 1000);
 const allTimeTimeoutArg = typeof args.allTimeTimeoutMs === 'string' ? Number(args.allTimeTimeoutMs) : NaN;

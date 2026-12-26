@@ -26,13 +26,13 @@ test('all collector modes seed from the first completed discovery snapshot', () 
 
 test('a completed source snapshot persists, reconfigures, and pushes once', () => {
   let pending = true;
-  const settings = { limitProviders: 'claude,codex,cursor' };
+  const settings = { limitProviders: 'claude,codex,kimi' };
   const events = [];
 
   assert.equal(applyInitialLimitProviderSeed(pending, {
     clientHealth: {
       clients: {
-        cursor: { source: { state: 'detected' } },
+        kimi: { source: { state: 'detected' } },
         claude: { source: { state: 'detected' } },
         codex: { source: { state: 'missing' } }
       }
@@ -47,11 +47,11 @@ test('a completed source snapshot persists, reconfigures, and pushes once', () =
     }
   }), true);
 
-  assert.equal(settings.limitProviders, 'claude,cursor');
+  assert.equal(settings.limitProviders, 'claude,kimi');
   assert.deepEqual(events, [
-    'save:claude,cursor',
-    'reconfigure:claude,cursor',
-    'push:claude,cursor'
+    'save:claude,kimi',
+    'reconfigure:claude,kimi',
+    'push:claude,kimi'
   ]);
   assert.equal(pending, false);
   assert.equal(applyInitialLimitProviderSeed(pending, { clientHealth: { clients: {} } }, { settings }), false);
@@ -84,7 +84,7 @@ test('a failed save restores the prior selection and retries the next snapshot',
   const settings = { limitProviders: 'claude,codex' };
   const events = [];
   const summary = {
-    clientHealth: { clients: { cursor: { source: { state: 'detected' } } } }
+    clientHealth: { clients: { kimi: { source: { state: 'detected' } } } }
   };
 
   assert.equal(applyInitialLimitProviderSeed(pending, summary, {
@@ -101,7 +101,7 @@ test('a failed save restores the prior selection and retries the next snapshot',
     saveSettings: () => true,
     onPersisted: () => { pending = false; events.push('persisted'); }
   }), true);
-  assert.equal(settings.limitProviders, 'cursor');
+  assert.equal(settings.limitProviders, 'kimi');
   assert.equal(pending, false);
   assert.deepEqual(events, ['persisted']);
 });

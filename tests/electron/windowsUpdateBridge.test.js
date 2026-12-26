@@ -18,7 +18,7 @@ const {
 } = require('../../src/electron/windowsUpdateManifest');
 const { releaseKeys, releasePolicy, stageWindowsUpdate } = require('../../scripts/windows-update-release');
 
-const ownerRepo = 'Javis603/token-monitor';
+const ownerRepo = 'plei99/token-monitor';
 const channel = 'latest.yml';
 const keyPair = generateKeyPairSync('ed25519');
 const publicKey = keyPair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
@@ -74,7 +74,7 @@ async function createUpdater(t, {
   const configPath = join(directory, 'app-update.yml');
   await writeFile(configPath, JSON.stringify({
     provider: 'github',
-    owner: 'Javis603',
+    owner: 'plei99',
     repo: 'token-monitor',
     publisherName: 'SignPath Foundation',
     updaterCacheDirName: 'update-cache'

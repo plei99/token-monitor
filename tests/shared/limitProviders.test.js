@@ -153,11 +153,12 @@ test('settingsLabel is only present where it differs from the label', () => {
 // against a list nothing renders.
 test('the renderer derives its provider list from this catalog', () => {
   const app = read('src', 'electron', 'renderer', 'app.js');
-  assert.match(app, /const \{ LIMIT_PROVIDER_CATALOG: LIMIT_PROVIDERS, LIMIT_PROVIDER_IDS \} = window\.TokenMonitorLimitProviders;/);
+  assert.match(app, /const \{ LIMIT_PROVIDER_CATALOG: LIMIT_PROVIDERS, LIMIT_PROVIDER_IDS \} = window\.TokenMonitorToolProfile;/);
   assert.doesNotMatch(app, /const LIMIT_PROVIDERS = \[/);
 
   const html = read('src', 'electron', 'renderer', 'index.html');
   const tag = html.indexOf('<script src="../../shared/limits/providers.js"></script>');
   assert.notEqual(tag, -1, 'index.html should load the provider catalog');
-  assert.ok(tag < html.indexOf('<script src="app.js"></script>'), 'it must load before app.js');
+  const profile = html.indexOf('<script src="../../shared/toolProfile.js"></script>');
+  assert.ok(tag < profile && profile < html.indexOf('<script src="app.js"></script>'), 'load catalog, profile and renderer in order');
 });

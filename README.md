@@ -1,3 +1,15 @@
+## Token Monitor · Kelvin
+
+This fork of [Token Monitor](https://github.com/Javis603/token-monitor) uses Figtree and Bricolage Grotesque, light and dark Kelvin palettes, and aligned quota meters. In quota history the solid line shows measured remaining quota. The dashed line shows the even pace that would use the full allowance by reset.
+
+Desktop and agent collection cover Claude Code, Codex, OpenCode, Hermes Agent, Antigravity, Kimi, GitHub Copilot, Pi, ZCode and DeepSeek Harness. Gemini, MiMo and OpenRouter remain available as API quota sources. The [collection profile](src/shared/toolProfile.js) controls these choices. The Hub retains its full wire format for historical imports and mixed-version devices.
+
+On Apple Silicon with Node 24, run `npm ci` and `npm run pack:kelvin` to create an ad-hoc signed build in `dist/mac-arm64`. Quit any running Token Monitor before opening this build. Both use the same settings and collector lock.
+
+The documentation and release links below describe upstream.
+
+---
+
 <p align="right">
    <strong>EN</strong> | <a href="./README.zh-CN.md">简</a> | <a href="./README.zh-TW.md">繁</a> | <a href="./README.ko.md">KO</a> | <a href="./README.ja.md">JA</a> | <a href="./README.pt-BR.md">PT</a>
 </p>

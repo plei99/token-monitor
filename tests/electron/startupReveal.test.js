@@ -14,9 +14,9 @@ const app = fs.readFileSync(path.join(electronDir, 'renderer/app.js'), 'utf8');
 
 test('widget and Dashboard honor the document or system appearance before settings load', () => {
   const schemes = [
-    { dark: false, accent: '#1f1e1c', glass: '255, 255, 255', controls: 'light' },
-    { dark: true, accent: '#ecebe8', glass: '18, 18, 18', controls: undefined },
-    { dark: false, darkOnly: true, accent: '#ecebe8', glass: '18, 18, 18', controls: undefined }
+    { dark: false, accent: '#0655e6', glass: '249, 251, 254', controls: 'light' },
+    { dark: true, accent: '#86b0ff', glass: '11, 18, 27', controls: undefined },
+    { dark: false, darkOnly: true, accent: '#86b0ff', glass: '11, 18, 27', controls: undefined }
   ];
   for (const page of ['renderer/index.html', 'renderer/dashboard/dashboard.html']) {
     const file = path.join(electronDir, page);

@@ -38,24 +38,19 @@
     muted: '#a3adbb'
   };
 
-  // Light and Dark use monochrome accents and the default chart blue. Backgrounds and cards
-  // are hue-free: Liquid Glass amplifies any tint hue, so a warm off-white
-  // turned beige. Their surfaces (RGB triplets) apply while the preset
-  // background is kept; any other background uses the generic light/dark
-  // surfaces in themeCssVarEntries(). Dark cards sit lighter than the
-  // background, so elevation reads as lightness.
+  // Kelvin pairs a cool near-white workspace with layered navy at night.
   const THEME_PRESETS = [
     {
       id: 'light',
-      swatch: '#ffffff',
-      colors: { accent: '#1f1e1c', chart: DEFAULT_THEME.chart, bg: '#ffffff', text: '#1f1e1c', muted: '#54524e' },
-      surfaces: { overlay: '31, 30, 28', line: '31, 30, 28', panel: '255, 255, 255', sunken: '191, 191, 191' }
+      swatch: '#f9fbfe',
+      colors: { accent: '#0655e6', chart: '#0655e6', bg: '#f9fbfe', text: '#0e1826', muted: '#50627b' },
+      surfaces: { overlay: '14, 24, 38', line: '33, 63, 108', panel: '255, 255, 255', sunken: '208, 221, 240' }
     },
     {
       id: 'dark',
-      swatch: '#121212',
-      colors: { accent: '#ecebe8', chart: DEFAULT_THEME.chart, bg: '#121212', text: '#ecebe8', muted: '#a3a19f' },
-      surfaces: { overlay: '236, 235, 232', line: '236, 235, 232', panel: '30, 30, 30', sunken: '6, 6, 6' }
+      swatch: '#0b121b',
+      colors: { accent: '#86b0ff', chart: '#86b0ff', bg: '#0b121b', text: '#e7ecf4', muted: '#a4b6ce' },
+      surfaces: { overlay: '231, 236, 244', line: '158, 188, 235', panel: '20, 32, 50', sunken: '6, 12, 21' }
     },
     { id: 'default', colors: { ...DEFAULT_THEME } }
   ];
@@ -222,6 +217,7 @@
     // contrast instead of inheriting the user's interaction colour.
     entries.push({ name: '--success', value: light ? LIGHT_SUCCESS : null });
     entries.push({ name: '--success-rgb', value: light ? LIGHT_SUCCESS_RGB : null });
+    entries.push({ name: '--surface-radius', value: light ? '0px' : '12px' });
     entries.push({ name: 'color-scheme', value: light ? 'light' : null });
     return entries;
   }

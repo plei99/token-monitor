@@ -716,7 +716,7 @@ test('dashboard.js fetches history over IPC and renders both tabs', () => {
   assert.doesNotMatch(html, /class="dash-title"/);
   assert.match(html, /class="dash-quotas-viewport"/);
   assert.match(html, /id="dashHeatLegend"/);
-  assert.match(css, /--dash-card-shadow:\s*none/);
+  assert.match(css, /--dash-card-shadow:\s*0 4px 16px rgba\(/);
   assert.match(css, /\.dash-topo-wrap\s*\{[^}]*border:\s*none/);
   assert.doesNotMatch(css, /\.topo-port\s*\{[^}]*background:\s*rgb\(var\(--glass-rgb\)\)/);
   assert.match(css, /\.dash-quotas-viewport\s*\{/);

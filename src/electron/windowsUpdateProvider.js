@@ -75,7 +75,7 @@ function configureWindowsUpdateProvider(updater, publicKeyText) {
   updater.setFeedURL({
     provider: 'custom',
     updateProvider: SignedWindowsProvider,
-    owner: 'Javis603',
+    owner: 'plei99',
     repo: 'token-monitor'
   });
   updater.allowPrerelease = false;

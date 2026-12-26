@@ -12,7 +12,7 @@
       <header><${nonActivating ? 'h1' : 'h2'} class="quota-history-title" data-history-part="title"></${nonActivating ? 'h1' : 'h2'}><div data-history-part="account" class="quota-history-account"></div></header>
       <div data-history-part="windows" class="quota-history-windows" role="group" aria-label="Quota windows"></div><div data-history-part="quota" class="quota-history-quota"></div><div data-history-part="balance" class="quota-history-balance" hidden></div>
       <div class="quota-history-heading"><h2 data-history-part="trend-heading"></h2><span data-history-part="updated"></span></div>
-      <svg data-history-part="trend" class="quota-history-trend" role="img" aria-describedby="quota-history-guide-caption"></svg><div id="quota-history-guide-caption" data-history-part="guide-caption" class="quota-history-description" hidden></div><div data-history-part="empty" class="quota-history-empty" hidden></div>
+      <svg data-history-part="trend" class="quota-history-trend" role="img" aria-describedby="quota-history-guide-caption"></svg><div id="quota-history-guide-caption" data-history-part="guide-caption" class="quota-history-description quota-history-legend" hidden></div><div data-history-part="empty" class="quota-history-empty" hidden></div>
       <section class="quota-history-distribution">
       <div class="quota-history-heading"><h2 data-history-part="distribution-heading"></h2><span data-history-part="range"></span></div>
       <div class="quota-history-bars-wrap"><div data-history-part="bars" class="quota-history-bars"></div></div>
@@ -61,7 +61,7 @@
       if (!width) return;
       const points = entry.points;
       plot.replaceChildren();
-      const height = dock ? 40 : 80;
+      const height = dock ? 40 : 108;
       plot.setAttribute('viewBox', `0 0 ${width} ${height}`);
       plot.setAttribute('aria-label', `${label(entry)} · ${$('trend-heading').textContent}`);
       const moneyAxis = unit(entry) !== 'pp';
@@ -70,12 +70,12 @@
       $('empty').hidden = shown.length > 0;
       plot.hidden = false;
       const max = moneyAxis ? Math.max(1, model.historyReadings(entry.window).primary?.value || 0, ...shown.map(p => p.value)) * 1.08 : 100;
-      const [left, right, top, bottom] = dock ? [1, width - 1, 3, 37] : [26, width - 5, 10, 58];
+      const [left, right, top, bottom] = dock ? [1, width - 1, 3, 37] : [34, width - 6, 10, 84];
       const X = at => left + (at - start) / (end - start) * (right - left);
       const Y = value => bottom - Math.max(0, value) / max * (bottom - top);
       for (const value of dock ? [0] : [max, max / 2, 0]) {
         plot.append(svgNode('line', { x1: left, x2: right, y1: Y(value), y2: Y(value), class: 'quota-history-grid' }));
-        if (!dock && value !== max / 2) plot.append(svgNode('text', { x: 0, y: Y(value) + 4 }, moneyAxis ? number(value) : `${number(value)}%`));
+        if (!dock && (!moneyAxis || value !== max / 2)) plot.append(svgNode('text', { x: left - 6, 'text-anchor': 'end', y: Y(value) + 4 }, moneyAxis ? number(value) : `${number(value)}%`));
       }
       const showGuide = !moneyAxis && cycle;
       $('guide-caption').hidden = !showGuide;
@@ -88,16 +88,16 @@
           d += `${index === 0 ? 'M' : 'L'}${X(point.at)},${y}`;
         });
         plot.append(svgNode('path', { d, class: 'quota-history-curve' }));
-        if (segment.length === 1) {
-          const point = segment[0];
+        if (segment.length === 1 || segment.at(-1) === shown.at(-1)) {
+          const point = segment.at(-1);
           const x = X(point.at), y = Y(moneyAxis ? point.value : 100 - point.value);
-          plot.append(svgNode('line', { x1: Math.max(left, x - 1.5), x2: Math.min(right, x + 1.5), y1: y, y2: y, class: 'quota-history-curve' }));
+          plot.append(svgNode('circle', { cx: x, cy: y, r: dock ? 2 : 3.6, class: 'quota-history-point' }));
         }
       }
       if (dock) return;
       const format = end - start < 86400_000 ? { hour: '2-digit', minute: '2-digit' } : { month: 'numeric', day: 'numeric' };
-      plot.append(svgNode('text', { x: left, y: 77 }, date(start, format)));
-      plot.append(svgNode('text', { x: right, y: 77, 'text-anchor': 'end' }, date(end, format)));
+      plot.append(svgNode('text', { x: left, y: height - 4 }, date(start, format)));
+      plot.append(svgNode('text', { x: right, y: height - 4, 'text-anchor': 'end' }, date(end, format)));
     }
 
     function drawDistribution(entry) {

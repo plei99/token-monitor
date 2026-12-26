@@ -2,6 +2,8 @@
 
 const { limitProvidersForDetectedClients } = require('../shared/limits/providers');
 
+const { supportsProvider } = require('../shared/toolProfile');
+
 function applyInitialLimitProviderSeed(pending, summary, deps = {}) {
   const healthClients = summary?.clientHealth?.clients;
   if (
@@ -15,7 +17,7 @@ function applyInitialLimitProviderSeed(pending, summary, deps = {}) {
   }
 
   const previousProviders = deps.settings.limitProviders;
-  const detectedProviders = limitProvidersForDetectedClients(summary.clientHealth);
+  const detectedProviders = limitProvidersForDetectedClients(summary.clientHealth).filter(supportsProvider);
   // Keep the Limits view discoverable on a source-free first run.
   deps.settings.limitProviders = (detectedProviders.length > 0 ? detectedProviders : ['codex']).join(',');
   try {

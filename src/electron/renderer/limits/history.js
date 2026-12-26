@@ -20,7 +20,7 @@
     const root = document.documentElement.style;
     const themes = window.TokenMonitorThemePresets;
     const colors = themes.themePalette(settings, themes.themePaletteKey(settings, material.colorScheme));
-    for (const { name, value } of window.TokenMonitorThemePresets.themeCssVarEntries({ ...colors, ...(payload.color ? { accent: payload.color } : {}) })) {
+    for (const { name, value } of window.TokenMonitorThemePresets.themeCssVarEntries(colors)) {
       if (value === null) root.removeProperty(name);
       else root.setProperty(name, value);
     }

@@ -464,7 +464,10 @@ test('shared account actions reuse credential settings invalidation and collect 
           text: async () => '<span id="header-email">fixture@example.com</span><section aria-label="Session usage 10% used"></section>'
         };
       };
-      const runtime = createLimitsRuntime(limitsConfigFromSettings(settings, { env }), {
+      // This tests the shared credential workflow against an Ollama fixture.
+      // Supply its provider explicitly because the desktop profile excludes it.
+      const fixtureConfig = () => ({ ...limitsConfigFromSettings(settings, { env }), limitProviders: settings.limitProviders });
+      const runtime = createLimitsRuntime(fixtureConfig(), {
         autoStart: false, autoRetry: false, env,
         fetch: (url) => http(url, false)
       });
@@ -479,7 +482,7 @@ test('shared account actions reuse credential settings invalidation and collect 
           commands.noteSettingsPatch(patch);
           settings = { ...settings, ...patch };
           const change = classifySettingsChange(previous, settings);
-          if (change.limitsReconfigure) runtime.reconfigure(limitsConfigFromSettings(settings, { env }));
+          if (change.limitsReconfigure) runtime.reconfigure(fixtureConfig());
           for (const entry of settingsLimitInvalidationPlan(change, limitContext.ensureLimitProvider)) {
             const refresh = action === 'startup'
               ? (pending.push(entry), Promise.resolve({ queued: true }))

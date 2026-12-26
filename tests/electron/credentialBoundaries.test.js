@@ -105,7 +105,8 @@ test('only detached immutable registry data is reused between renderer reads', (
   assert.notEqual(first, second);
   assert.equal(first.limitAccountForms, second.limitAccountForms);
   assert.equal(first.limitConnectionSources, second.limitConnectionSources);
-  const sources = limitConnectionSourcesForRenderer();
+  const { supportsProvider } = require('../../src/shared/toolProfile');
+  const sources = limitConnectionSourcesForRenderer().filter(({ id }) => supportsProvider(id));
   assert.deepEqual(second.limitConnectionSources, sources);
   assert.notEqual(second.limitConnectionSources[0].sources, sources[0].sources);
   assert.ok(Object.isFrozen(first.limitAccountForms[0].fields));
@@ -113,7 +114,7 @@ test('only detached immutable registry data is reused between renderer reads', (
   const copy = structuredClone(first);
   copy.limitAccountForms[0].fields.length = 0;
   copy.limitConnectionSources.length = 0;
-  assert.deepEqual(second.limitAccountForms, limitAccountFormsForRenderer());
+  assert.deepEqual(second.limitAccountForms, limitAccountFormsForRenderer().filter(({ id }) => supportsProvider(id)));
   assert.ok(second.limitConnectionSources.length > 0);
   assert.equal(second.windowsAppliedBackdrop, 'mica');
   assert.equal(second.windowsBackdropFallback, true);

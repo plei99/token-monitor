@@ -50,7 +50,7 @@ test('an open plugin page tracks system colors and preserves its manual palette'
   const settings = { macGlassDarkColors: { muted: '#abcdef' }, themeColors: { bg: '#123456' } };
   const f = fixture({ nativeTheme, getSettings: () => settings });
   f.pages.open('demo/first');
-  for (const [dark, bg] of [[false, '#ffffff'], [true, '#121212'], [false, '#ffffff']]) {
+  for (const [dark, bg] of [[false, '#f9fbfe'], [true, '#0b121b'], [false, '#f9fbfe']]) {
     nativeTheme.shouldUseDarkColors = dark;
     nativeTheme.emit('updated');
     const colors = f.messages.at(-1).payload.themeColors;

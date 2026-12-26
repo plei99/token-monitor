@@ -140,8 +140,10 @@ function electronProviderDeps(deps = {}) {
 const {
   DEFAULT_CLIENTS,
   KNOWN_CLIENTS,
-  clientsCsvForSetting
-} = require('../shared/clientTracking');
+  clientsCsvForSetting,
+  parseLimitProviders
+} = require('../shared/collectionProfile');
+const toolProfile = require('../shared/toolProfile');
 const { seedSplitClients } = require('../shared/clientIdentitySplits');
 const {
   clientDiagnosticRoots,
@@ -198,7 +200,7 @@ const { fetchFixedRange } = require('../shared/fixedRangeClient');
 const { SYNC_WEEK_STARTS_ON } = require('../shared/fixedRangeSync');
 const { createFixedRangeReadCache, resolveSyncedFixedPeriod, resolveSyncedSessionPeriod, historyFallbackForDevices } = require('./syncedFixedPeriod');
 const { probeHubBuild } = require('./hubBuildStatus');
-const { normalizeLimitsRefreshMode, normalizeLimitsRefreshMs, parseBoolean, parseLimitProviders } = require('../shared/limits/collector');
+const { normalizeLimitsRefreshMode, normalizeLimitsRefreshMs, parseBoolean } = require('../shared/limits/collector');
 const { createCursorUsageEventIndex } = require('../shared/providers/cursor/usageEvents');
 const { limitAccountRefreshScope, limitProviderUrlAllowed } = require('../shared/limits/accounts');
 const { normalizeHistoryWindowKey, normalizeLimitsHistoryWindows, limitsHistoryWindow, setLimitsHistoryWindow } = require('../shared/limits/usageItems');
@@ -565,7 +567,7 @@ let rendererViewState = normalizeInitialRendererViewState();
 // Cursor's status page now redirects to status.x.ai, which is unreachable from
 // mainland China without a proxy — on the global fetch that card would read
 // "Unable to check status" on exactly the networks this transport exists for.
-const serviceStatusClient = createServiceStatusClient({ fetchImpl: electronLimitsFetch() });
+const serviceStatusClient = createServiceStatusClient({ providers: SERVICE_STATUS_PROVIDERS.filter(toolProfile.supportsService), fetchImpl: electronLimitsFetch() });
 const codexResetForecastClient = createCodexResetForecastClient({
   fetchImpl: electronLimitsFetch()
 });
@@ -1922,7 +1924,7 @@ function readSettings() {
     // seed would fire on a deliberate post-split choice instead of on the
     // upgrade. `evaluated` is what makes the decision belong to this launch.
     if (seeded.evaluated.length > 0) {
-      merged.clients = seeded.clients;
+      merged.clients = clientsCsvForSetting(seeded.clients);
       merged.seededClientSplits = [...new Set([
         ...String(merged.seededClientSplits || '').split(',').map((value) => value.trim()).filter(Boolean),
         ...seeded.evaluated
@@ -6843,7 +6845,7 @@ function isAllowedExternalUrl(value) {
   if (isAllowedCodexLoginUrl(value)) return true;
   if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/junhoyeo/tokscale')) return true;
   if (parsed.hostname === 'www.npmjs.com' && parsed.pathname.startsWith('/package/@tokscale/')) return true;
-  if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/Javis603/token-monitor')) return true;
+  if (parsed.hostname === 'github.com' && /^\/(?:plei99|Javis603)\/token-monitor(?:\/|$)/.test(parsed.pathname)) return true;
   if (parsed.hostname === 'codex-resets.com' && (parsed.pathname === '' || parsed.pathname === '/')) return true;
   if (
     (parsed.hostname === 'javis-ai.com' || parsed.hostname === 'www.javis-ai.com')
@@ -8457,7 +8459,7 @@ app.whenReady().then(() => {
     // So the diagnostics panel can print ~/… instead of the user's account name.
     homeDir: require('os').homedir(),
     sharedDataDir: sharedDataDir(),
-    customScanClientIds: CUSTOM_SCAN_CLIENT_IDS,
+    customScanClientIds: CUSTOM_SCAN_CLIENT_IDS.filter(toolProfile.supportsClient),
     loginItemSupported: loginItemEnabledHere(),
     loginItemOpenAtLogin: currentLoginItemState(),
     systemDarkUi: currentSystemDarkTrayUi(),
@@ -8513,7 +8515,7 @@ app.whenReady().then(() => {
   ipcMain.handle('usage:untrackedClientsWithData', () => clientSourceIpcHandlers.untrackedClientsWithData());
   ipcMain.handle('usage:pickCustomScanPath', async (_event, clientId) => {
     const client = String(clientId || '').trim().toLowerCase();
-    if (!CUSTOM_SCAN_CLIENT_IDS.includes(client)) return { ok: false, error: 'unsupported-client' };
+    if (!toolProfile.supportsClient(client) || !CUSTOM_SCAN_CLIENT_IDS.includes(client)) return { ok: false, error: 'unsupported-client' };
     const result = await dialog.showOpenDialog({
       properties: ['openDirectory'],
       defaultPath: app.getPath('home')

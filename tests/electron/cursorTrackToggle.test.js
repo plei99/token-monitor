@@ -106,7 +106,8 @@ test('a usable login leaves the Cursor switch available in both directions', asy
   }
 });
 
-test('the Cursor tool row routes its switch through the account owner', () => {
+test('the desktop profile excludes Cursor tracking and its account owner', () => {
   const app = fs.readFileSync(path.join(__dirname, '../../src/electron/renderer/app.js'), 'utf8');
-  assert.match(app, /legacyAccountOwners\.cursor\.onTrackToggle\(trackInput, onToolTrackingToggle\)/);
+  assert.equal(require('../../src/shared/toolProfile').supportsClient('cursor'), false);
+  assert.doesNotMatch(app, /legacyAccountOwners\.cursor\.onTrackToggle\(trackInput, onToolTrackingToggle\)/);
 });

@@ -1,11 +1,11 @@
 'use strict';
 
-const { clientsCsvForSetting } = require('../shared/clientTracking');
+const { clientsCsvForSetting, parseLimitProviders } = require('../shared/collectionProfile');
+const { desktopProviderPreference } = require('./plugins/limits');
 const { normalizeHistoryIntervalMs } = require('../shared/collector');
 const {
   normalizeLimitsRefreshMode,
-  normalizeLimitsRefreshMs,
-  parseLimitProviders
+  normalizeLimitsRefreshMs
 } = require('../shared/limits/collector');
 const { normalizeSyncUploadIntervalMs } = require('../shared/syncUploadInterval');
 const { normalizeCustomScanPaths } = require('../shared/customScanPaths');
@@ -151,7 +151,7 @@ function limitsConfigFromSettings(settings = {}, context = {}) {
     : {};
   return {
     limitsEnabled: settings.limitsEnabled !== false,
-    limitProviders: settings.limitProviders ?? context.defaultLimitProviders,
+    limitProviders: desktopProviderPreference(settings.limitProviders ?? context.defaultLimitProviders, parseLimitProviders),
     limitsRefreshMode: normalizeLimitsRefreshMode(settings.limitsRefreshMode),
     limitsRefreshMs: normalizeLimitsRefreshMs(settings.limitsRefreshMs),
     claudePrepaidBalanceEnabled: settings.claudePrepaidBalanceEnabled !== false,

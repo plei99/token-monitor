@@ -489,6 +489,7 @@ test('the external URL allowlist admits exactly the provider consoles it should'
     'https://status.factory.ai/',
     'https://github.com/junhoyeo/tokscale',
     'https://github.com/Javis603/token-monitor/releases',
+    'https://github.com/plei99/token-monitor/releases',
     'https://www.npmjs.com/package/@tokscale/cli',
     'https://javis-ai.com/token-monitor',
     'https://www.javis-ai.com/token-monitor/'
@@ -604,7 +605,8 @@ test('the renderer receives serializable account forms but no credential declara
     sourceKey: 'typesafeCookieSource',
     pendingKey: 'typesafePendingCheckSince'
   });
-  assert.deepEqual(renderSettings().limitAccountForms, forms);
+  const { supportsProvider } = require('../../src/shared/toolProfile');
+  assert.deepEqual(renderSettings().limitAccountForms, forms.filter(({ id }) => supportsProvider(id)));
   assert.match(indexHtml, /<script src="limits\/accountPanels\.js"><\/script>/);
   for (const { id } of forms) assert.doesNotMatch(indexHtml, new RegExp(`id="${id}AccountGroup"`), id);
   assert.match(appSource, /limitAccountPanelsApi\.createCredentialPanel\(form/);

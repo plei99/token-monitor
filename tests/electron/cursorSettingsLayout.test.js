@@ -851,7 +851,7 @@ test('API key account entries share styling and Copilot uses the folded token en
     }
   }
   {
-    const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((match) => match[1].includes(".credential-input:not(select)") && match[2].includes("font-family: monospace;"));
+    const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((match) => match[1].includes(".credential-input:not(select)") && match[2].includes("font-family: inherit;"));
     assert.ok(rule, 'shared credential input style should exist');
     for (const selector of [".credential-input:not(select)", "#kimiManualPanel input", "#kimiManualPanel textarea", "#copilotManualDetails input", "#mimoManualPanel input", "#mimoManualPanel textarea", "#volcengineManualPanel input"]) {
       assert.ok(rule[1].split(',').map((value) => value.trim()).includes(selector), selector);
@@ -1095,7 +1095,7 @@ test('Claude Web account panel stores a redacted cookie and opens only the usage
     declaration(rule, 'width') === '100%'
       && declaration(rule, 'font-size') === '0.75rem'
   )));
-  assert.ok(cssRulesForSelector(css, '.credential-input:not(select)').some(rule => declaration(rule, 'font-family') === 'monospace'));
+  assert.ok(cssRulesForSelector(css, '.credential-input:not(select)').some(rule => declaration(rule, 'font-family') === 'inherit'));
   const textareaControlRules = cssRulesForSelector(css, '.settings-panel textarea');
   assert.ok(textareaControlRules.some(rule => (
     declaration(rule, 'height') === '54px'
@@ -1236,7 +1236,7 @@ test('MiMo account panel matches the manual Cookie provider layout', () => {
   assert.ok(details.indexOf('mimoOpenConsoleButton') < details.indexOf('mimoCookieInput'));
   assert.ok(details.indexOf('mimoCookieInput') < details.indexOf('mimoSaveAccountButton'));
   assert.match(css, /#mimoManualPanel textarea,[\s\S]*font-size: 0\.75rem/);
-  assert.match(css, /\.credential-input:not\(select\),[\s\S]*#mimoManualPanel textarea,[\s\S]*font-family: monospace/);
+  assert.match(css, /\.credential-input:not\(select\),[\s\S]*#mimoManualPanel textarea,[\s\S]*font-family: inherit/);
   assert.match(css, /\.managed-account-list:empty \{ display: none; \}/);
   assert.match(app, /getElementById\('mimoManualPanel'\)\?\.classList\.toggle\('expanded', next\)/);
   assert.doesNotMatch(app, /settings\.mimo\.empty/);

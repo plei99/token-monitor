@@ -1,3 +1,4 @@
+@import url("../type.css");
 :root {
   color-scheme: dark;
   /* Matches Token Monitor v0.109+'s hue-free monochrome default palette */
@@ -49,7 +50,7 @@ body {
   background: transparent;
   border-radius: var(--stage-radius);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+  font-family: Figtree, -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", system-ui, sans-serif;
   font-size: 13px;
   -webkit-font-smoothing: antialiased;
   user-select: none;

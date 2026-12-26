@@ -1,3 +1,4 @@
+import toolProfile from '../../shared/toolProfile.js';
 import credentials from '../../shared/credentialStore.js';
 import currency from '../../shared/currency.js';
 import exchange from '../../shared/exchangeRates.js';
@@ -50,8 +51,8 @@ function freezeSchema<T>(value: T): T {
 
 function accountSchema() {
   return freezeSchema({
-    limitAccountForms: accounts.limitAccountFormsForRenderer(),
-    limitConnectionSources: structuredClone(accounts.limitConnectionSourcesForRenderer())
+    limitAccountForms: accounts.limitAccountFormsForRenderer().filter(form => toolProfile.supportsProvider(form.id)),
+    limitConnectionSources: structuredClone(accounts.limitConnectionSourcesForRenderer().filter(row => toolProfile.supportsProvider(row.id)))
   });
 }
 

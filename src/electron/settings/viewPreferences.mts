@@ -1,3 +1,4 @@
+import collection from '../../shared/collectionProfile.js';
 import tracking from '../../shared/clientTracking.js';
 import limits from '../../shared/limits/collector.js';
 import providers from '../../shared/limits/providers.js';
@@ -11,8 +12,9 @@ import views from '../renderer/viewDisplayPreferences.js';
 import { normalizeHeatmapMetric } from './dashboard.mts';
 import { defaultLimitProviderOrder, HOME_LIMIT_ACCOUNT_COUNT_DEFAULT, type createDefaultSettings } from './defaults.mts';
 
-const { parseBoolean, parseLimitProviders } = limits;
-const clientIds = tracking.KNOWN_CLIENTS.split(',');
+const { parseBoolean } = limits;
+const { parseLimitProviders } = collection;
+const clientIds = collection.KNOWN_CLIENTS.split(',');
 const viewIds = ['home', 'limits', 'tool', 'model', 'project', 'session', 'device', 'trends', 'subscriptions', 'leaderboard', 'status'];
 const homeModules = home.DEFAULT_HOME_MODULE_ORDER.split(',').map((id: string) => ({ id }));
 const monthModes = new Set(['month', 'yesterday', 'week', 'last7', 'last30']);

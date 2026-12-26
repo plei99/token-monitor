@@ -209,7 +209,7 @@ test('availableMaterialChoices adapts to platform and macOS Liquid Glass support
   assert.deepEqual(availableMaterialChoices({ platform: 'linux', liquidGlassSupported: false }), ['frosted', 'solid']);
 });
 
-test('resolveOnboardingAppearancePatch aligns with v0.109.0 hue-free monochrome defaults and macGlassFollowSystem', () => {
+test('resolveOnboardingAppearancePatch aligns with Kelvin defaults and macGlassFollowSystem', () => {
   const autoDark = resolveOnboardingAppearancePatch(
     {
       material: 'liquid-glass',
@@ -226,8 +226,8 @@ test('resolveOnboardingAppearancePatch aligns with v0.109.0 hue-free monochrome 
   assert.equal(autoDark.patch.macBackdrop, 'liquid-glass');
   assert.deepEqual(autoDark.patch.macGlassDarkColors, {});
   assert.deepEqual(autoDark.patch.macGlassLightColors, {});
-  assert.equal(autoDark.effectiveColors.bg, '#121212');
-  assert.equal(autoDark.effectiveColors.accent, '#ecebe8');
+  assert.equal(autoDark.effectiveColors.bg, '#0b121b');
+  assert.equal(autoDark.effectiveColors.accent, '#86b0ff');
 
   const clearGlass = resolveOnboardingAppearancePatch(
     {
@@ -258,7 +258,7 @@ test('resolveOnboardingAppearancePatch aligns with v0.109.0 hue-free monochrome 
   assert.equal(fixedLightBlue.patch.macGlassFollowSystem, false);
   assert.equal(fixedLightBlue.patch.macBackdrop, 'vibrancy');
   assert.equal(fixedLightBlue.patch.themeBase, 'light');
-  assert.equal(fixedLightBlue.patch.themeColors.bg, '#ffffff');
+  assert.equal(fixedLightBlue.patch.themeColors.bg, '#f9fbfe');
   assert.equal(fixedLightBlue.patch.themeColors.accent, '#2563eb');
 
   assert.equal(ONBOARDING_ACCENT_SWATCHES[0].id, 'monochrome');

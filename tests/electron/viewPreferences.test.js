@@ -22,15 +22,15 @@ test('the one-time Home layout reset survives a save, a user choice and a second
   assert.equal(readViewPreferences({}, defaults).homeLimitDisplayModePending, false);
 });
 
-test('client aliases migrate across ordering, hiding and pinning without changing tracking', () => {
+test('display preferences discard unsupported tools without changing tracking', () => {
   const raw = Object.freeze({
-    clients: 'codex', secret: 'fixture', clientDisplayOrder: 'kilocode,devin-cli,micode,other',
-    hiddenClients: ['MICODE', 'mimo', 'unknown'], pinnedClients: 'devin-desktop,devin-cli,kilocode'
+    clients: 'codex', secret: 'fixture', clientDisplayOrder: 'kilocode,pi,codex,dsh,other',
+    hiddenClients: ['KIMI', 'mimo', 'unknown'], pinnedClients: 'devin-desktop,pi,claude,kilocode'
   });
   for (const result of [readViewPreferences(raw, defaults).preferences, normalizeViewPatch(raw, defaults)]) {
-    assert.deepEqual(result.clientDisplayOrder.split(',').slice(0, 3), ['kilo', 'devin', 'mimo']);
-    assert.equal(result.hiddenClients, 'mimo');
-    assert.equal(result.pinnedClients, 'devin,kilo');
+    assert.deepEqual(result.clientDisplayOrder.split(',').slice(0, 3), ['pi', 'codex', 'dsh']);
+    assert.equal(result.hiddenClients, 'kimi');
+    assert.equal(result.pinnedClients, 'pi,claude');
     assert.ok(!Object.hasOwn(result, 'clients'));
     assert.ok(!Object.hasOwn(result, 'secret'));
   }

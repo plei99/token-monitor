@@ -5,13 +5,13 @@
 :root {
   --surface-top-rim: light-dark(rgba(255, 255, 255, 0.45), rgba(255, 255, 255, 0.05));
   --surface-border: light-dark(rgba(var(--line-rgb), 0.10), rgba(var(--overlay-rgb), 0.072));
-  --dash-card-radius: 14px;
-  --dash-card-bg: light-dark(rgba(var(--overlay-rgb), 0.0208), rgba(var(--overlay-rgb), 0.0117));
-  --dash-card-border: light-dark(rgba(var(--line-rgb), 0.085), rgba(var(--line-rgb), 0.068));
-  --dash-card-shadow: none;
+  --dash-card-radius: var(--surface-radius, 12px);
+  --dash-card-bg: light-dark(rgb(255 255 255 / 92%), rgb(20 32 50 / 76%));
+  --dash-card-border: transparent;
+  --dash-card-shadow: 0 4px 16px rgba(6, 30, 73, .055);
   --dash-content-width: 1380px;
   --dash-gutter: 22px;
-  --dash-card-gap: 14px;
+  --dash-card-gap: 12px;
   --dash-header-padding-block: 9px;
   --dash-primary-cols: minmax(0, 1.85fr) minmax(292px, 0.95fr);
 }
@@ -23,7 +23,7 @@ html, body {
 }
 
 body {
-  font-family: var(--ui-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
+  font-family: var(--ui-font, Figtree, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
   color: var(--text);
   background: var(--glass);
   display: flex;
@@ -33,7 +33,7 @@ body {
 }
 
 body.flat { background: rgb(var(--glass-rgb)); }
-html.native-liquid-glass body { background: transparent; }
+html.native-liquid-glass body { background: rgba(var(--glass-rgb), .9); }
 html.native-liquid-glass body.flat { background: rgb(var(--glass-rgb)); }
 html.native-material-opaque body,
 html.native-reduced-transparency body { background: rgb(var(--glass-rgb)); }
