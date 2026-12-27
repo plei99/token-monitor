@@ -106,12 +106,24 @@ pub fn kelvin_format(kind: i32, value: i64, mut out: [u8]) -> u64 {
 
 @export("kelvin_cycle_seconds")
 pub fn kelvin_cycle_seconds(label: [u8]) -> i64 {
-    let name = std.text.from_utf8_slice(label) ?? ""
+    let raw = std.text.from_utf8_slice(label) ?? ""
+    let name = std.text.lower(raw.trim())
     match name {
-        "Session" | "5h" | "5-hour" => 18000,
-        "Daily" | "24h" => 86400,
-        "Weekly" | "Fable" | "7d" => 604800,
-        _ => 0,
+        "session" | "5h" | "5-hour" | "five-hour" => 18000,
+        "daily" | "24h" => 86400,
+        "weekly" | "fable" | "7d" => 604800,
+        _ => {
+            if name.contains("5-hour") || name.contains("five-hour") || name.ends_with(" 5h") || name.contains("session") {
+                return 18000
+            }
+            if name.contains("daily") || name.ends_with(" 24h") {
+                return 86400
+            }
+            if name.contains("weekly") || name.ends_with(" 7d") {
+                return 604800
+            }
+            0
+        }
     }
 }
 
@@ -152,6 +164,8 @@ test "money and quota formatting" {
     assert display_text(7, 4) == "Fable"
     assert kelvin_cycle_seconds("Fable") == 604800
     assert kelvin_cycle_seconds("5h") == 18000
+    assert kelvin_cycle_seconds("Gemini 5-hour") == 18000
+    assert kelvin_cycle_seconds("Gemini weekly") == 604800
     assert kelvin_cycle_seconds("Monthly") == 0
 }
 

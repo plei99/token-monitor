@@ -33,13 +33,19 @@ private final class Display: ObservableObject {
 
 private struct Surface: View {
     @ObservedObject var display: Display
+    @ObservedObject var preferences: PreferencesStore
     let desktop: Bool
     let refresh: () -> Void
     var body: some View {
         if desktop {
             KelvinWidget(snapshot: display.state.snapshot, now: display.state.now)
         } else {
-            KelvinPanel(snapshot: display.state.snapshot, now: display.state.now, refresh: refresh)
+            KelvinPanel(
+                snapshot: display.state.snapshot,
+                now: display.state.now,
+                preferences: preferences,
+                refresh: refresh
+            )
         }
     }
 }
@@ -66,6 +72,7 @@ private struct FileStamp: Equatable {
 private final class MenuHost: NSObject, NSApplicationDelegate {
     private let panelDisplay = Display()
     private let widgetDisplay = Display()
+    private let preferences = PreferencesStore()
     private var latestSnapshot = Snapshot()
     private var panelVisible = false
     private var desktopVisible = false
@@ -84,8 +91,8 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
             self?.setStatus("Updating")
         }
         let shell = KelvinShell(
-            panel: AnyView(Surface(display: panelDisplay, desktop: false, refresh: refresh)),
-            widget: AnyView(Surface(display: widgetDisplay, desktop: true, refresh: refresh)),
+            panel: AnyView(Surface(display: panelDisplay, preferences: preferences, desktop: false, refresh: refresh)),
+            widget: AnyView(Surface(display: widgetDisplay, preferences: preferences, desktop: true, refresh: refresh)),
             refresh: refresh
         )
         shell.onPanelVisibilityChanged = { [weak self] visible in
@@ -94,8 +101,32 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         shell.onDesktopVisibilityChanged = { [weak self] visible in
             self?.setDesktopVisible(visible)
         }
+        shell.currentMenuBarMode = { [weak self] in
+            self?.preferences.menuBarMode ?? .tokens
+        }
+        shell.onSelectMenuBarMode = { [weak self] mode in
+            self?.preferences.setMenuBarMode(mode)
+        }
+        shell.onOpenSettings = { [weak self] in
+            guard let self else { return }
+            self.preferences.refreshRuntimeInfo()
+            self.preferences.showingSettings = true
+        }
+        shell.onLoginStatusChanged = { [weak self] in
+            self?.preferences.refreshRuntimeInfo()
+        }
+        preferences.onMenuBarModeChanged = { [weak self] _ in
+            self?.updateStatusItem()
+        }
+        preferences.onDesktopWidgetToggled = { [weak self] show in
+            self?.shell?.setDesktopVisible(show)
+        }
+        preferences.onLoginToggled = { [weak self] in
+            self?.shell?.toggleLogin()
+        }
         self.shell = shell
         shell.show()
+        updateStatusItem()
 
         NotificationCenter.default.addObserver(
             self,
@@ -157,6 +188,9 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
 
     private func setDesktopVisible(_ visible: Bool) {
         desktopVisible = visible
+        if preferences.desktopWidgetVisible != visible {
+            preferences.desktopWidgetVisible = visible
+        }
         if visible {
             widgetDisplay.update(snapshot: latestSnapshot, now: Int64(Date().timeIntervalSince1970))
             scheduleWidgetBoundaryTimer()
@@ -166,9 +200,16 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func updateStatusItem(now: Int64 = Int64(Date().timeIntervalSince1970)) {
+        let content = MenuBarRenderer.content(for: latestSnapshot, mode: preferences.menuBarMode, now: now)
+        shell?.updateStatusItem(content)
+    }
+
     @objc private func calendarDayChanged() {
+        let now = Int64(Date().timeIntervalSince1970)
+        updateStatusItem(now: now)
         guard desktopVisible else { return }
-        widgetDisplay.update(snapshot: latestSnapshot, now: Int64(Date().timeIntervalSince1970))
+        widgetDisplay.update(snapshot: latestSnapshot, now: now)
         scheduleWidgetBoundaryTimer()
     }
 
@@ -205,8 +246,10 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
 
     private func handleWidgetBoundary() {
         widgetBoundaryTimer = nil
+        let now = Int64(Date().timeIntervalSince1970)
+        updateStatusItem(now: now)
         guard desktopVisible else { return }
-        widgetDisplay.update(snapshot: latestSnapshot, now: Int64(Date().timeIntervalSince1970))
+        widgetDisplay.update(snapshot: latestSnapshot, now: now)
         scheduleWidgetBoundaryTimer()
     }
 
@@ -220,8 +263,8 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         guard let value = try? JSONDecoder().decode(Snapshot.self, from: data) else { return }
         guard value != latestSnapshot else { return }
         latestSnapshot = value
-        if let today = value.periods.first { shell?.updateTitle(KelvinFormat.status(today.tokens)) }
         let now = Int64(Date().timeIntervalSince1970)
+        updateStatusItem(now: now)
         if panelVisible { panelDisplay.update(snapshot: value, now: now) }
         if desktopVisible {
             widgetDisplay.update(snapshot: value, now: now)

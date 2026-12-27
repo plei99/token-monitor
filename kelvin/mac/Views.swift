@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private struct Palette: Equatable {
@@ -95,25 +96,46 @@ private extension Font {
     }
 }
 
+private struct PaceTick: Shape {
+    let fraction: Double
+
+    func path(in rect: CGRect) -> Path {
+        let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
+        let x = min(max(1.5, rect.width * clamped), max(1.5, rect.width - 1.5))
+        return Path(roundedRect: CGRect(x: x - 1, y: -2, width: 2, height: rect.height + 4), cornerRadius: 1)
+    }
+}
+
 private struct Meter: View {
     @Environment(\.colorScheme) private var scheme
     let fraction: Double
     let color: Color
+    var pace: Double? = nil
 
     var body: some View {
         let clamped = fraction.isFinite ? min(1, max(0, fraction)) : 0
-        Rectangle()
-            .fill(color.opacity(0.15))
-            .overlay(alignment: .leading) {
-                if clamped > 0 {
-                    Rectangle()
-                        .fill(color)
-                        .scaleEffect(x: clamped, y: 1, anchor: .leading)
+        let paceColor = scheme == .dark ? Color(rgb: 0xfbc959) : Color(rgb: 0x974400)
+        let backing = scheme == .dark ? Color(rgb: 0x0b121b) : Color(rgb: 0xf9fbfe)
+        ZStack {
+            Rectangle()
+                .fill(color.opacity(0.15))
+                .overlay(alignment: .leading) {
+                    if clamped > 0 {
+                        Rectangle()
+                            .fill(color)
+                            .scaleEffect(x: clamped, y: 1, anchor: .leading)
+                    }
                 }
+                .clipShape(RoundedRectangle(cornerRadius: scheme == .dark ? 2.5 : 0))
+            if let pace, pace.isFinite, pace > 0, pace < 1 {
+                PaceTick(fraction: pace)
+                    .stroke(backing, lineWidth: 1.5)
+                PaceTick(fraction: pace)
+                    .fill(paceColor)
             }
-            .clipShape(RoundedRectangle(cornerRadius: scheme == .dark ? 2.5 : 0))
-            .frame(height: 5)
-            .accessibilityHidden(true)
+        }
+        .frame(height: 5)
+        .accessibilityHidden(true)
     }
 }
 
@@ -150,6 +172,12 @@ private extension Account {
 
 private extension Quota {
     func expired(at now: Int64) -> Bool { reset > 0 && reset <= now }
+
+    func pace(at now: Int64) -> Double? {
+        let cycle = KelvinFormat.cycle(name)
+        guard cycle > 0, reset > now, reset > cycle else { return nil }
+        return KelvinFormat.pace(now, reset - cycle, reset)
+    }
 }
 
 private struct HistorySelection {
@@ -160,6 +188,7 @@ private struct HistorySelection {
 struct KelvinPanel: View {
     let snapshot: Snapshot
     let now: Int64
+    @ObservedObject var preferences: PreferencesStore
     let refresh: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -173,9 +202,11 @@ struct KelvinPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let detail,
-               let account = snapshot.accounts.first(where: { $0.id == detail.accountID }),
-               let quota = account.windows.first(where: { $0.id == detail.windowID }) {
+            if preferences.showingSettings {
+                settingsView(now: now)
+            } else if let detail,
+                      let account = snapshot.accounts.first(where: { $0.id == detail.accountID }),
+                      let quota = account.windows.first(where: { $0.id == detail.windowID }) {
                 let titles = snapshot.accountTitles()
                 history(account, title: titles[account.id] ?? account.name, quota, now: now)
             } else {
@@ -301,6 +332,7 @@ struct KelvinPanel: View {
                 Text("No quota reported").foregroundStyle(palette.muted)
             }
             ForEach(account.windows) { quota in
+                let pace = quota.expired(at: now) ? nil : quota.pace(at: now)
                 Button {
                     detail = HistorySelection(accountID: account.id, windowID: quota.id)
                 } label: {
@@ -320,13 +352,17 @@ struct KelvinPanel: View {
                             }
                         }
                         if !quota.expired(at: now) {
-                            Meter(fraction: KelvinFormat.fraction(quota.left, 100), color: palette.category(account.name))
+                            Meter(
+                                fraction: KelvinFormat.fraction(quota.left, 100),
+                                color: palette.category(account.name),
+                                pace: pace
+                            )
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .accessibilityHint("Show quota history")
-                .help("Show \(quota.name) history")
+                .help(quotaHelp(quota, pace: pace))
             }
         }
         .padding(scheme == .dark ? 12 : 0)
@@ -348,21 +384,243 @@ struct KelvinPanel: View {
         .help("\(row.name) · \(KelvinFormat.grouped(row.tokens)) tokens")
     }
 
+    private func quotaHelp(_ quota: Quota, pace: Double?) -> String {
+        guard let pace else { return "Show \(quota.name) history" }
+        let pacePct = Int((pace * 100).rounded())
+        let delta = Int((quota.left - pace * 100).rounded())
+        let status = delta >= 0 ? "+\(delta)% ahead" : "\(delta)% behind"
+        return "\(quota.name) · Even pace \(pacePct)% (\(status)) · Click for history"
+    }
+
     private func footer(now: Int64) -> some View {
-        HStack(spacing: 5) {
-            Text(snapshot.status).lineLimit(1)
-            if snapshot.updated > 0 {
-                Text("· \(KelvinFormat.age(now - snapshot.updated))")
+        HStack(spacing: 10) {
+            HStack(spacing: 5) {
+                Text(snapshot.status).lineLimit(1)
+                if snapshot.updated > 0 {
+                    Text("· \(KelvinFormat.age(now - snapshot.updated))").lineLimit(1)
+                }
             }
-            Spacer()
+            Spacer(minLength: 4)
+            Button(preferences.showingSettings ? "Done" : "Settings") {
+                if preferences.showingSettings {
+                    preferences.showingSettings = false
+                } else {
+                    detail = nil
+                    preferences.refreshRuntimeInfo()
+                    preferences.showingSettings = true
+                }
+            }
+            .font(.ui(12, .semibold))
+            .foregroundStyle(preferences.showingSettings ? palette.blue : palette.muted)
+            .help("Settings (⌘,)")
+
             Button("Refresh", action: refresh)
                 .font(.ui(12, .semibold))
                 .foregroundStyle(palette.blue)
                 .disabled(snapshot.status == "Updating")
+                .help("Refresh usage and quotas (⌘R)")
         }
         .font(.ui(12)).foregroundStyle(palette.muted)
         .frame(height: 24)
         .padding(.top, 8)
+    }
+
+    @ViewBuilder private func settingsView(now: Int64) -> some View {
+        let preview = MenuBarRenderer.content(for: snapshot, mode: preferences.menuBarMode, now: now)
+        HStack {
+            Button("Back") { preferences.showingSettings = false }
+                .foregroundStyle(palette.blue)
+            Spacer()
+            Text("Settings").font(.heading(16))
+            Spacer()
+            Button("Quit") { NSApp.terminate(nil) }
+                .font(.ui(12, .semibold))
+                .foregroundStyle(palette.muted)
+        }
+        .frame(height: 32)
+        .background(alignment: .bottom) { palette.muted.opacity(0.2).frame(height: 1) }
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Menu bar display").font(.ui(12, .semibold)).foregroundStyle(palette.muted)
+                        Spacer()
+                        menuBarPreviewBadge(preview)
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(MenuBarMode.Group.allCases, id: \.self) { group in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(group.rawValue)
+                                    .font(.ui(11, .semibold))
+                                    .foregroundStyle(palette.muted)
+                                    .padding(.top, 2)
+                                ForEach(MenuBarMode.allCases.filter { $0.group == group }) { mode in
+                                    let active = preferences.menuBarMode == mode
+                                    Button {
+                                        preferences.setMenuBarMode(mode)
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Circle()
+                                                .fill(active ? palette.blue : palette.muted.opacity(0.28))
+                                                .frame(width: 6, height: 6)
+                                            Text(mode.title)
+                                                .font(.ui(12, active ? .semibold : .medium))
+                                                .foregroundStyle(active ? palette.text : palette.muted)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
+                                            if active {
+                                                Text("Active")
+                                                    .font(.ui(10, .semibold))
+                                                    .foregroundStyle(palette.blue)
+                                            }
+                                        }
+                                        .padding(.vertical, 4)
+                                        .padding(.horizontal, 6)
+                                        .background {
+                                            if active {
+                                                RoundedRectangle(cornerRadius: scheme == .dark ? 6 : 0)
+                                                    .fill(palette.blue.opacity(scheme == .dark ? 0.14 : 0.08))
+                                            }
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(scheme == .dark ? 10 : 8)
+                    .background {
+                        RoundedRectangle(cornerRadius: scheme == .dark ? 10 : 0)
+                            .fill(scheme == .dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("App & window").font(.ui(12, .semibold)).foregroundStyle(palette.muted)
+                    VStack(spacing: 0) {
+                        settingsToggleRow(
+                            title: "Desktop widget",
+                            detail: preferences.desktopWidgetVisible ? "Visible" : "Hidden",
+                            active: preferences.desktopWidgetVisible
+                        ) {
+                            let next = !preferences.desktopWidgetVisible
+                            preferences.desktopWidgetVisible = next
+                            preferences.onDesktopWidgetToggled?(next)
+                        }
+                        Divider().opacity(0.18)
+                        let loginLabel = preferences.loginStatus == .enabled ? "Enabled"
+                            : preferences.loginStatus == .requiresApproval ? "Approve…" : "Off"
+                        settingsToggleRow(
+                            title: "Open at login",
+                            detail: loginLabel,
+                            active: preferences.loginStatus == .enabled
+                        ) {
+                            preferences.onLoginToggled?()
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background {
+                        RoundedRectangle(cornerRadius: scheme == .dark ? 10 : 0)
+                            .fill(scheme == .dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Sync & configuration").font(.ui(12, .semibold)).foregroundStyle(palette.muted)
+                        Spacer()
+                        Button("Open settings.json") {
+                            preferences.openSettingsFile()
+                        }
+                        .font(.ui(11, .semibold))
+                        .foregroundStyle(palette.blue)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        configRow("Mode", preferences.syncSummary.hubMode)
+                        if !preferences.syncSummary.hubUrl.isEmpty {
+                            configRow("Hub", preferences.syncSummary.hubUrl)
+                        }
+                        configRow("Device", preferences.syncSummary.deviceId)
+                        configRow("Tools", preferences.syncSummary.clients)
+                        configRow("Quotas", preferences.syncSummary.limitProviders)
+                        configRow("Quota cadence", "\(preferences.syncSummary.limitsRefreshMinutes)m")
+                    }
+                    .padding(10)
+                    .background {
+                        RoundedRectangle(cornerRadius: scheme == .dark ? 10 : 0)
+                            .fill(scheme == .dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+                    }
+                }
+            }
+            .padding(.vertical, 12)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private func menuBarPreviewBadge(_ content: MenuBarContent) -> some View {
+        HStack(spacing: 4) {
+            if let pair = content.bars {
+                VStack(spacing: 2.5) {
+                    miniPreviewBar(pair.top)
+                    miniPreviewBar(pair.bottom)
+                }
+                .frame(width: 22)
+            } else {
+                Text(content.title.isEmpty ? "Σ" : content.title)
+                    .font(.ui(11, .semibold))
+                    .foregroundStyle(palette.text)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background {
+            RoundedRectangle(cornerRadius: scheme == .dark ? 6 : 0)
+                .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+        }
+    }
+
+    private func miniPreviewBar(_ percent: Int?) -> some View {
+        let fraction = percent.map { Double(min(100, max(0, $0))) / 100.0 } ?? 0
+        return Rectangle()
+            .fill(palette.text.opacity(0.24))
+            .overlay(alignment: .leading) {
+                if fraction > 0 {
+                    Rectangle()
+                        .fill(palette.text)
+                        .scaleEffect(x: fraction, y: 1, anchor: .leading)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 1.5))
+            .frame(height: 3.5)
+    }
+
+    private func settingsToggleRow(title: String, detail: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title).font(.ui(12, .medium)).foregroundStyle(palette.text)
+                Spacer()
+                Text(detail)
+                    .font(.ui(12, .semibold))
+                    .foregroundStyle(active ? palette.blue : palette.muted)
+            }
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
+        }
+    }
+
+    private func configRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label).font(.ui(11)).foregroundStyle(palette.muted).frame(width: 82, alignment: .leading)
+            Text(value.isEmpty ? "—" : value)
+                .font(.ui(11, .medium))
+                .foregroundStyle(palette.text)
+                .lineLimit(2)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
     }
 
     @ViewBuilder private func history(_ account: Account, title: String, _ quota: Quota, now: Int64) -> some View {
@@ -504,6 +762,25 @@ private struct QuotaChart: View {
                     Text(Self.stamp(selected.time)).foregroundStyle(palette.muted).font(.ui(12))
                 }
             }
+            if showPace {
+                HStack(spacing: 12) {
+                    HStack(spacing: 5) {
+                        Rectangle().fill(palette.blue).frame(width: 12, height: 2.5)
+                        Text("Actual")
+                    }
+                    HStack(spacing: 5) {
+                        Path { line in
+                            line.move(to: CGPoint(x: 0, y: 1.5))
+                            line.addLine(to: CGPoint(x: 14, y: 1.5))
+                        }
+                        .stroke(palette.amber, style: StrokeStyle(lineWidth: 2, dash: [4, 2.5]))
+                        .frame(width: 14, height: 3)
+                        Text("Even pace")
+                    }
+                    Spacer()
+                }
+                .font(.ui(11)).foregroundStyle(palette.muted)
+            }
             HStack(spacing: 8) {
                 VStack(alignment: .trailing) {
                     Text("100%")
@@ -599,6 +876,7 @@ struct KelvinWidget: View {
         let name: String
         let value: String
         let fraction: Double?
+        let pace: Double?
         let color: Color
     }
 
@@ -610,10 +888,10 @@ struct KelvinWidget: View {
             let color = palette.category(account.name)
             var rows = account.windows.filter { !$0.expired(at: now) }.map { quota in
                 Reading(name: "\(title) · \(quota.name)", value: KelvinFormat.remaining(quota.left),
-                        fraction: KelvinFormat.fraction(quota.left, 100), color: color)
+                        fraction: KelvinFormat.fraction(quota.left, 100), pace: quota.pace(at: now), color: color)
             }
             if let amount = account.displayBalance {
-                rows.append(Reading(name: "\(title) · Balance", value: amount, fraction: nil, color: color))
+                rows.append(Reading(name: "\(title) · Balance", value: amount, fraction: nil, pace: nil, color: color))
             }
             return rows
         }
@@ -628,7 +906,7 @@ struct KelvinWidget: View {
             return period.tools.prefix(3).map { row in
                 Reading(name: row.name, value: KelvinFormat.compact(row.tokens),
                         fraction: KelvinFormat.fraction(Double(row.tokens), Double(period.tokens)),
-                        color: palette.category(row.name))
+                        pace: nil, color: palette.category(row.name))
             }
         }
         return result
@@ -671,7 +949,7 @@ struct KelvinWidget: View {
                             Text(row.value).font(.ui(12, .bold)).lineLimit(1).layoutPriority(1)
                         }
                         if let fraction = row.fraction {
-                            Meter(fraction: fraction, color: row.color)
+                            Meter(fraction: fraction, color: row.color, pace: row.pace)
                         }
                     }
                     .accessibilityElement(children: .combine)

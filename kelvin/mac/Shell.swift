@@ -12,7 +12,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     private var desktop: DesktopPanel?
     private let refresh: () -> Void
     private var item: NSStatusItem?
-    private var title = "Σ"
+    private var lastStatusContent: MenuBarContent?
     private var panelVisible = false
     private var panelPrewarmed = false
     private var visibilityGeneration: UInt64 = 0
@@ -22,6 +22,10 @@ final class KelvinShell: NSObject, NSWindowDelegate {
 
     var onPanelVisibilityChanged: ((Bool) -> Void)?
     var onDesktopVisibilityChanged: ((Bool) -> Void)?
+    var currentMenuBarMode: (() -> MenuBarMode)?
+    var onSelectMenuBarMode: ((MenuBarMode) -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onLoginStatusChanged: (() -> Void)?
 
     private var desktopVisible: Bool { desktop?.isVisible == true }
 
@@ -35,6 +39,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         self.panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         self.panel.delegate = self
         self.panel.refresh = refresh
+        self.panel.onOpenSettings = { [weak self] in self?.openSettings() }
         self.panel.onDismiss = { [weak self] in self?.dismiss() }
         self.panel.alphaValue = 0
         self.panel.ignoresMouseEvents = true
@@ -60,7 +65,12 @@ final class KelvinShell: NSObject, NSWindowDelegate {
                 }
             ])
         }
-        updateTitle(title)
+        updateStatusItem(MenuBarContent(
+            title: "Σ",
+            bars: nil,
+            tooltip: "Token Monitor · Right-click for options",
+            accessibilityLabel: "Token Monitor"
+        ))
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(dismiss),
@@ -89,17 +99,32 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         }
     }
 
-    func updateTitle(_ title: String) {
-        let next = title.isEmpty ? "Σ" : title
+    func updateStatusItem(_ content: MenuBarContent) {
         guard let button = item?.button else {
-            self.title = next
+            lastStatusContent = content
             return
         }
-        guard next != self.title || button.title != next else { return }
-        self.title = next
-        button.title = next
-        button.setAccessibilityLabel("Token Monitor, \(next)")
+        guard content != lastStatusContent else { return }
+        lastStatusContent = content
+        if let pair = content.bars {
+            button.image = MenuBarRenderer.barsImage(pair)
+            button.imagePosition = .imageOnly
+            button.title = ""
+        } else {
+            button.image = nil
+            button.imagePosition = .noImage
+            button.title = content.title.isEmpty ? "Σ" : content.title
+        }
+        button.toolTip = content.tooltip
+        button.setAccessibilityLabel(content.accessibilityLabel)
         if panelVisible { positionPanel() }
+    }
+
+    func openSettings() {
+        onOpenSettings?()
+        if !panelVisible {
+            presentPanel()
+        }
     }
 
     @objc private func pressed() {
@@ -208,8 +233,8 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         if desktopVisible { constrainDesktop() }
     }
 
-    @objc private func toggleDesktop() {
-        let show = !desktopVisible
+    func setDesktopVisible(_ show: Bool) {
+        guard show != desktopVisible else { return }
         UserDefaults.standard.set(show, forKey: Self.widgetKey)
         if show {
             presentDesktop()
@@ -219,7 +244,21 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         }
     }
 
+    @objc private func toggleDesktop() {
+        setDesktopVisible(!desktopVisible)
+    }
+
     @objc private func requestRefresh() { refresh() }
+
+    @objc private func openSettingsFromMenu() {
+        openSettings()
+    }
+
+    @objc private func selectMenuBarMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = MenuBarMode(rawValue: raw) else { return }
+        onSelectMenuBarMode?(mode)
+    }
 
     private func showOptions() {
         dismiss()
@@ -230,7 +269,24 @@ final class KelvinShell: NSObject, NSWindowDelegate {
             entry.state = enabled ? .on : .off
         }
         add("Refresh", #selector(requestRefresh), key: "r")
+        add("Settings…", #selector(openSettingsFromMenu), key: ",")
         menu.addItem(.separator())
+
+        let barItem = NSMenuItem(title: "Menu Bar Display", action: nil, keyEquivalent: "")
+        let barSubmenu = NSMenu()
+        let activeMode = currentMenuBarMode?() ?? .tokens
+        for (groupIdx, group) in MenuBarMode.Group.allCases.enumerated() {
+            if groupIdx > 0 { barSubmenu.addItem(.separator()) }
+            for mode in MenuBarMode.allCases where mode.group == group {
+                let entry = barSubmenu.addItem(withTitle: mode.title, action: #selector(selectMenuBarMode(_:)), keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = mode.rawValue
+                entry.state = mode == activeMode ? .on : .off
+            }
+        }
+        barItem.submenu = barSubmenu
+        menu.addItem(barItem)
+
         add("Desktop Widget", #selector(toggleDesktop), enabled: desktopVisible)
         let state = SMAppService.mainApp.status
         add(state == .requiresApproval ? "Approve Open at Login…" : "Open at Login",
@@ -241,7 +297,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
 
-    @objc private func toggleLogin() {
+    @objc func toggleLogin() {
         let service = SMAppService.mainApp
         do {
             switch service.status {
@@ -254,6 +310,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         } catch {
             NSAlert(error: error).runModal()
         }
+        onLoginStatusChanged?()
     }
 }
 
@@ -287,12 +344,14 @@ private final class MenuPanel: HostedPanel {
     var allowKey = false
     override var canBecomeKey: Bool { allowKey }
     var refresh: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
     var onDismiss: (() -> Void)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
             switch event.charactersIgnoringModifiers {
             case "r": refresh?()
+            case ",": onOpenSettings?()
             case "w": onDismiss?()
             case "q": NSApp.terminate(nil)
             default: return super.performKeyEquivalent(with: event)
