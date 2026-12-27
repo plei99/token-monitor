@@ -31,20 +31,40 @@ private final class Display: ObservableObject {
     }
 }
 
+private enum SurfaceKind {
+    case popover
+    case desktop
+    case popout
+}
+
 private struct Surface: View {
     @ObservedObject var display: Display
     @ObservedObject var preferences: PreferencesStore
-    let desktop: Bool
+    let kind: SurfaceKind
     let refresh: () -> Void
+    var onPopOut: (() -> Void)? = nil
+
     var body: some View {
-        if desktop {
+        switch kind {
+        case .desktop:
             KelvinWidget(snapshot: display.state.snapshot, now: display.state.now)
-        } else {
+        case .popover:
             KelvinPanel(
                 snapshot: display.state.snapshot,
                 now: display.state.now,
                 preferences: preferences,
-                refresh: refresh
+                isPopout: false,
+                refresh: refresh,
+                onPopOut: onPopOut
+            )
+        case .popout:
+            KelvinPanel(
+                snapshot: display.state.snapshot,
+                now: display.state.now,
+                preferences: preferences,
+                isPopout: true,
+                refresh: refresh,
+                onPopOut: nil
             )
         }
     }
@@ -72,11 +92,14 @@ private struct FileStamp: Equatable {
 private final class MenuHost: NSObject, NSApplicationDelegate {
     private let panelDisplay = Display()
     private let widgetDisplay = Display()
+    private let popoutDisplay = Display()
     private let preferences = PreferencesStore()
     private var latestSnapshot = Snapshot()
     private var panelVisible = false
     private var desktopVisible = false
+    private var popoutVisible = false
     private var panelTimer: Timer?
+    private var popoutTimer: Timer?
     private var widgetBoundaryTimer: Timer?
     private var shell: KelvinShell?
     private var child: Process?
@@ -90,9 +113,13 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
             try? Data().write(to: Storage.refresh, options: .atomic)
             self?.setStatus("Updating")
         }
+        let popOut: () -> Void = { [weak self] in
+            self?.shell?.presentPopout()
+        }
         let shell = KelvinShell(
-            panel: AnyView(Surface(display: panelDisplay, preferences: preferences, desktop: false, refresh: refresh)),
-            widget: AnyView(Surface(display: widgetDisplay, preferences: preferences, desktop: true, refresh: refresh)),
+            panel: AnyView(Surface(display: panelDisplay, preferences: preferences, kind: .popover, refresh: refresh, onPopOut: popOut)),
+            widget: AnyView(Surface(display: widgetDisplay, preferences: preferences, kind: .desktop, refresh: refresh)),
+            popout: AnyView(Surface(display: popoutDisplay, preferences: preferences, kind: .popout, refresh: refresh)),
             refresh: refresh
         )
         shell.onPanelVisibilityChanged = { [weak self] visible in
@@ -100,6 +127,9 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         }
         shell.onDesktopVisibilityChanged = { [weak self] visible in
             self?.setDesktopVisible(visible)
+        }
+        shell.onPopoutVisibilityChanged = { [weak self] visible in
+            self?.setPopoutVisible(visible)
         }
         shell.currentMenuBarMode = { [weak self] in
             self?.preferences.menuBarMode ?? .tokens
@@ -161,7 +191,30 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         lastSnapshotStamp = nil
         let now = Int64(Date().timeIntervalSince1970)
         if panelVisible { panelDisplay.update(snapshot: latestSnapshot, now: now) }
+        if popoutVisible { popoutDisplay.update(snapshot: latestSnapshot, now: now) }
         if desktopVisible { widgetDisplay.update(snapshot: latestSnapshot, now: now) }
+    }
+
+    private func setPopoutVisible(_ visible: Bool) {
+        popoutVisible = visible
+        if visible {
+            popoutDisplay.update(snapshot: latestSnapshot, now: Int64(Date().timeIntervalSince1970))
+            if popoutTimer == nil {
+                let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.popoutVisible else { return }
+                        self.popoutDisplay.update(snapshot: self.latestSnapshot,
+                                                  now: Int64(Date().timeIntervalSince1970))
+                    }
+                }
+                timer.tolerance = 3
+                RunLoop.main.add(timer, forMode: .common)
+                popoutTimer = timer
+            }
+        } else {
+            popoutTimer?.invalidate()
+            popoutTimer = nil
+        }
     }
 
     private func setPanelVisible(_ visible: Bool) {
@@ -266,6 +319,7 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         let now = Int64(Date().timeIntervalSince1970)
         updateStatusItem(now: now)
         if panelVisible { panelDisplay.update(snapshot: value, now: now) }
+        if popoutVisible { popoutDisplay.update(snapshot: value, now: now) }
         if desktopVisible {
             widgetDisplay.update(snapshot: value, now: now)
             scheduleWidgetBoundaryTimer()
@@ -292,6 +346,8 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         stopping = true
         panelTimer?.invalidate()
         panelTimer = nil
+        popoutTimer?.invalidate()
+        popoutTimer = nil
         widgetBoundaryTimer?.invalidate()
         widgetBoundaryTimer = nil
         source?.cancel()

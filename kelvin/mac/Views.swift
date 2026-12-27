@@ -189,19 +189,22 @@ struct KelvinPanel: View {
     let snapshot: Snapshot
     let now: Int64
     @ObservedObject var preferences: PreferencesStore
+    var isPopout: Bool = false
     let refresh: () -> Void
+    var onPopOut: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
     @State private var periodIndex = 0
     @State private var tab = 0
     @State private var detail: HistorySelection?
+    @State private var hoveringDot = false
     private var palette: Palette { Palette(scheme: scheme) }
     private var period: Period? {
         snapshot.periods.indices.contains(periodIndex) ? snapshot.periods[periodIndex] : nil
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let content = VStack(alignment: .leading, spacing: 0) {
             if preferences.showingSettings {
                 settingsView(now: now)
             } else if let detail,
@@ -218,10 +221,19 @@ struct KelvinPanel: View {
         .font(.ui())
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(width: 360, height: 590)
-        .background(palette.background)
-        .clipShape(RoundedRectangle(cornerRadius: palette.radius))
+        .padding(.top, isPopout ? 32 : 12)
+        .padding(.bottom, 12)
+
+        if isPopout {
+            content
+                .frame(minWidth: 340, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
+                .background(palette.background)
+        } else {
+            content
+                .frame(width: 360, height: 590)
+                .background(palette.background)
+                .clipShape(RoundedRectangle(cornerRadius: palette.radius))
+        }
     }
 
     private func tabs(_ labels: [String], selected: Int, choose: @escaping (Int) -> Void) -> some View {
@@ -246,7 +258,7 @@ struct KelvinPanel: View {
 
     @ViewBuilder private func overview(now: Int64) -> some View {
         HStack {
-            Text("Σ.").font(.heading(19)).foregroundStyle(palette.blue).accessibilityLabel("Token Monitor")
+            brandMark
             Spacer()
             tabs(["Day", "Month", "All time"], selected: periodIndex) { periodIndex = $0 }
                 .frame(width: 175)
@@ -299,6 +311,42 @@ struct KelvinPanel: View {
             .onChange(of: tab) { _, _ in
                 proxy.scrollTo("top", anchor: .top)
             }
+        }
+    }
+
+    @ViewBuilder private var brandMark: some View {
+        if let onPopOut, !isPopout {
+            HStack(alignment: .center, spacing: 0) {
+                Text("Σ")
+                    .font(.heading(19))
+                    .foregroundStyle(palette.blue)
+                Button(action: onPopOut) {
+                    Circle()
+                        .fill(palette.blue)
+                        .frame(width: hoveringDot ? 7 : 5.5, height: hoveringDot ? 7 : 5.5)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 6)
+                        .background {
+                            if hoveringDot {
+                                Circle().fill(palette.blue.opacity(0.16)).frame(width: 16, height: 16)
+                            }
+                        }
+                        .offset(y: 4)
+                        .contentShape(Rectangle())
+                }
+                .onHover { hoveringDot = $0 }
+                .accessibilityLabel("Pop out window")
+                .help("Pop out into separate window")
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { onPopOut() }
+            .help("Click the dot to pop out a separate window")
+        } else {
+            HStack(alignment: .center, spacing: 3) {
+                Text("Σ").font(.heading(19)).foregroundStyle(palette.blue)
+                Circle().fill(palette.blue).frame(width: 5.5, height: 5.5).offset(y: 4)
+            }
+            .accessibilityLabel("Token Monitor")
         }
     }
 

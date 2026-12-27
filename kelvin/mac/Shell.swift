@@ -9,7 +9,9 @@ import SwiftUI
 final class KelvinShell: NSObject, NSWindowDelegate {
     private let panel: MenuPanel
     private let widgetView: AnyView
+    private let popoutView: AnyView
     private var desktop: DesktopPanel?
+    private var popout: PopoutWindow?
     private let refresh: () -> Void
     private var item: NSStatusItem?
     private var lastStatusContent: MenuBarContent?
@@ -19,9 +21,11 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     private var lastResignDismissTime: TimeInterval = 0
     private static let widgetKey = "desktopWidgetVisible"
     private static let placementKey = "KelvinDesktopWidget"
+    private static let popoutPlacementKey = "TokenMonitorPopoutWindow"
 
     var onPanelVisibilityChanged: ((Bool) -> Void)?
     var onDesktopVisibilityChanged: ((Bool) -> Void)?
+    var onPopoutVisibilityChanged: ((Bool) -> Void)?
     var currentMenuBarMode: (() -> MenuBarMode)?
     var onSelectMenuBarMode: ((MenuBarMode) -> Void)?
     var onOpenSettings: (() -> Void)?
@@ -29,9 +33,10 @@ final class KelvinShell: NSObject, NSWindowDelegate {
 
     private var desktopVisible: Bool { desktop?.isVisible == true }
 
-    init(panel: AnyView, widget: AnyView, refresh: @escaping () -> Void) {
+    init(panel: AnyView, widget: AnyView, popout: AnyView, refresh: @escaping () -> Void) {
         self.panel = MenuPanel(view: panel, size: NSSize(width: 360, height: 590))
         self.widgetView = widget
+        self.popoutView = popout
         self.refresh = refresh
         super.init()
         self.panel.title = "Token Monitor"
@@ -187,7 +192,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard panelVisible else { return }
+        guard (notification.object as? NSWindow) === panel, panelVisible else { return }
         // Clicking the status item toggles via mouse-down; avoid closing here
         // and immediately reopening in pressed().
         if let button = item?.button, let window = button.window,
@@ -195,6 +200,48 @@ final class KelvinShell: NSObject, NSWindowDelegate {
            NSEvent.pressedMouseButtons != 0 { return }
         lastResignDismissTime = ProcessInfo.processInfo.systemUptime
         dismiss()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if (notification.object as? NSWindow) === popout {
+            onPopoutVisibilityChanged?(false)
+        }
+    }
+
+    private func ensurePopout() -> PopoutWindow {
+        if let popout { return popout }
+        let window = PopoutWindow(view: popoutView, size: NSSize(width: 380, height: 620))
+        window.title = "Token Monitor"
+        window.delegate = self
+        window.refresh = refresh
+        window.onOpenSettings = { [weak self] in
+            self?.onOpenSettings?()
+        }
+        popout = window
+        return window
+    }
+
+    func presentPopout() {
+        let anchorFrame = panelVisible ? panel.frame : nil
+        dismiss()
+        onPopoutVisibilityChanged?(true)
+        let window = ensurePopout()
+        if !window.isVisible {
+            if !window.setFrameUsingName(Self.popoutPlacementKey) {
+                let screen = item?.button?.window?.screen ?? NSScreen.main
+                if let anchorFrame, let screen {
+                    let area = screen.visibleFrame.insetBy(dx: 12, dy: 12)
+                    let x = max(area.minX, min(anchorFrame.minX, area.maxX - window.frame.width))
+                    let y = max(area.minY, min(anchorFrame.maxY - window.frame.height, area.maxY - window.frame.height))
+                    window.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
+                } else {
+                    window.center()
+                }
+            }
+            window.setFrameAutosaveName(Self.popoutPlacementKey)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
     }
 
     private func ensureDesktop() -> DesktopPanel {
@@ -254,6 +301,10 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         openSettings()
     }
 
+    @objc private func openPopoutFromMenu() {
+        presentPopout()
+    }
+
     @objc private func selectMenuBarMode(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let mode = MenuBarMode(rawValue: raw) else { return }
@@ -269,6 +320,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
             entry.state = enabled ? .on : .off
         }
         add("Refresh", #selector(requestRefresh), key: "r")
+        add("Open Window", #selector(openPopoutFromMenu))
         add("Settings…", #selector(openSettingsFromMenu), key: ",")
         menu.addItem(.separator())
 
@@ -378,5 +430,42 @@ private final class DesktopPanel: HostedPanel {
             else { performDrag(with: event) }
         default: super.sendEvent(event)
         }
+    }
+}
+
+private final class PopoutWindow: NSWindow {
+    var refresh: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
+
+    init(view: AnyView, size: NSSize) {
+        super.init(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        isReleasedWhenClosed = false
+        titlebarAppearsTransparent = true
+        titleVisibility = .hidden
+        isMovableByWindowBackground = true
+        hasShadow = true
+        minSize = NSSize(width: 340, height: 480)
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        contentView = host
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+            switch event.charactersIgnoringModifiers {
+            case "r": refresh?()
+            case ",": onOpenSettings?()
+            case "w": performClose(nil)
+            case "q": NSApp.terminate(nil)
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }
