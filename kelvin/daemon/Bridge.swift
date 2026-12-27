@@ -237,6 +237,343 @@ enum Bridge {
         return d1.year != d2.year || d1.month != d2.month || (key == "today" && d1.day != d2.day)
     }
 
+    private static func dayKey(_ date: Date, calendar: Calendar = .current) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
+    }
+
+    private static func dayKeyAdding(_ days: Int, to key: String) -> String? {
+        let parts = key.split(separator: "-")
+        guard parts.count == 3, let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]) else { return nil }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        var comps = DateComponents()
+        comps.year = y; comps.month = m; comps.day = d
+        guard let base = cal.date(from: comps),
+              let shifted = cal.date(byAdding: .day, value: days, to: base) else { return nil }
+        return dayKey(shifted, calendar: cal)
+    }
+
+    private static func sevenDayWindow(for device: Record, now: Int64) -> (startKey: String, todayKey: String) {
+        let fallbackToday = dayKey(Date(timeIntervalSince1970: Double(now)))
+        let todayKey: String
+        if !periodExpired(device, key: "today", now: now),
+           let windows = device["periodWindows"] as? Record,
+           let todayWin = windows["today"] as? Record,
+           let key = todayWin["key"] as? String,
+           key.count == 10 {
+            todayKey = key
+        } else {
+            todayKey = fallbackToday
+        }
+        let startKey = dayKeyAdding(-6, to: todayKey) ?? todayKey
+        return (startKey, todayKey)
+    }
+
+    private static func sortedUsageRows(_ map: [String: (Int64, Double)], limit: Int? = nil) -> [UsageRow] {
+        var rows: [UsageRow] = []
+        rows.reserveCapacity(map.count)
+        for (name, stats) in map {
+            rows.append(UsageRow(name: name, tokens: stats.0, cost: stats.1))
+        }
+        rows.sort { a, b in
+            a.tokens == b.tokens ? a.name < b.name : a.tokens > b.tokens
+        }
+        if let limit, rows.count > limit { return Array(rows.prefix(limit)) }
+        return rows
+    }
+
+    /// Compute the rolling 7-day period (today - 6 days through today inclusive) across all devices.
+    /// Uses `recentDaily` (last 6 prior days) plus live `periods.today` for today.
+    static func weekPeriod(_ records: [Record], now: Int64) -> Period {
+        var totalTokens: Int64 = 0
+        var totalCost: Double = 0
+        var deviceTotals: [String: (Int64, Double)] = [:]
+        var toolTotals: [String: (Int64, Double)] = [:]
+        var modelTotals: [String: (Int64, Double)] = [:]
+
+        var seenDeviceIds = Set<String>()
+        var seenLabels = Set<String>()
+
+        for device in records {
+            guard let id = device["deviceId"] as? String, !id.isEmpty,
+                  seenDeviceIds.insert(id).inserted else { continue }
+            let baseLabel = deviceDisplayName(id)
+            var label = baseLabel
+            var ordinal = 1
+            while !seenLabels.insert(label).inserted {
+                ordinal += 1
+                label = "\(baseLabel) \(ordinal)"
+            }
+
+            let (startKey, todayKey) = sevenDayWindow(for: device, now: now)
+            var devTokens: Int64 = 0
+            var devCost: Double = 0
+            var historyToday: Record?
+
+            if let recent = device["recentDaily"] as? [Record] {
+                for entry in recent {
+                    guard let date = entry["date"] as? String else { continue }
+                    if date == todayKey {
+                        historyToday = entry
+                        continue
+                    }
+                    guard date >= startKey && date < todayKey else { continue }
+                    let tok = int64Value(entry["tokens"])
+                    let cst = doubleValue(entry["cost"])
+                    devTokens += tok
+                    devCost += cst
+                    if let perClient = entry["perClient"] as? Record {
+                        for (rawClient, rawVal) in perClient {
+                            guard let dict = rawVal as? Record else { continue }
+                            let cTok = int64Value(dict["tokens"])
+                            let cCost = doubleValue(dict["cost"])
+                            guard cTok > 0 || cCost > 0 else { continue }
+                            let name = providerDisplayName(rawClient.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                            let prev = toolTotals[name] ?? (0, 0)
+                            toolTotals[name] = (prev.0 + cTok, prev.1 + cCost)
+                        }
+                    }
+                    if let perModel = entry["perModel"] as? Record {
+                        for (modelName, rawVal) in perModel {
+                            guard let dict = rawVal as? Record else { continue }
+                            let mTok = int64Value(dict["tokens"])
+                            let mCost = doubleValue(dict["cost"])
+                            guard mTok > 0 || mCost > 0 else { continue }
+                            let prev = modelTotals[modelName] ?? (0, 0)
+                            modelTotals[modelName] = (prev.0 + mTok, prev.1 + mCost)
+                        }
+                    }
+                }
+            }
+
+            // Add today from live `periods.today` (preferred when non-expired and >= historyToday).
+            let stats = (device["periods"] as? Record) ?? device
+            let liveToday = periodExpired(device, key: "today", now: now) ? nil : (stats["today"] as? Record)
+            let liveTokens = int64Value(liveToday?["totalTokens"])
+            let histTodayTokens = int64Value(historyToday?["tokens"])
+
+            if let liveToday, liveTokens >= histTodayTokens {
+                let cst = doubleValue(liveToday["costUsd"])
+                devTokens += liveTokens
+                devCost += cst
+                if let clients = liveToday["clients"] as? Record {
+                    let costs = liveToday["clientCosts"] as? Record ?? [:]
+                    for (rawClient, rawTok) in clients {
+                        let cTok = int64Value(rawTok)
+                        let cCost = doubleValue(costs[rawClient])
+                        guard cTok > 0 || cCost > 0 else { continue }
+                        let name = providerDisplayName(rawClient.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                        let prev = toolTotals[name] ?? (0, 0)
+                        toolTotals[name] = (prev.0 + cTok, prev.1 + cCost)
+                    }
+                }
+                if let models = liveToday["models"] as? Record {
+                    let costs = liveToday["modelCosts"] as? Record ?? [:]
+                    for (modelName, rawTok) in models {
+                        let mTok = int64Value(rawTok)
+                        let mCost = doubleValue(costs[modelName])
+                        guard mTok > 0 || mCost > 0 else { continue }
+                        let prev = modelTotals[modelName] ?? (0, 0)
+                        modelTotals[modelName] = (prev.0 + mTok, prev.1 + mCost)
+                    }
+                }
+            } else if let historyToday {
+                devTokens += histTodayTokens
+                devCost += doubleValue(historyToday["cost"])
+                if let perClient = historyToday["perClient"] as? Record {
+                    for (rawClient, rawVal) in perClient {
+                        guard let dict = rawVal as? Record else { continue }
+                        let cTok = int64Value(dict["tokens"])
+                        let cCost = doubleValue(dict["cost"])
+                        guard cTok > 0 || cCost > 0 else { continue }
+                        let name = providerDisplayName(rawClient.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                        let prev = toolTotals[name] ?? (0, 0)
+                        toolTotals[name] = (prev.0 + cTok, prev.1 + cCost)
+                    }
+                }
+                if let perModel = historyToday["perModel"] as? Record {
+                    for (modelName, rawVal) in perModel {
+                        guard let dict = rawVal as? Record else { continue }
+                        let mTok = int64Value(dict["tokens"])
+                        let mCost = doubleValue(dict["cost"])
+                        guard mTok > 0 || mCost > 0 else { continue }
+                        let prev = modelTotals[modelName] ?? (0, 0)
+                        modelTotals[modelName] = (prev.0 + mTok, prev.1 + mCost)
+                    }
+                }
+            }
+
+            deviceTotals[label] = (devTokens, devCost)
+            totalTokens += devTokens
+            totalCost += devCost
+        }
+
+        return Period(
+            tokens: totalTokens,
+            cost: totalCost,
+            tools: sortedUsageRows(toolTotals),
+            devices: sortedUsageRows(deviceTotals),
+            models: sortedUsageRows(modelTotals, limit: 30)
+        )
+    }
+
+    static func patchTodayHistory(_ history: TrendHistory?, today: Period?, now: Int64) -> TrendHistory? {
+        guard var history, let today, today.tokens > 0 else { return history }
+        let todayKey = dayKey(Date(timeIntervalSince1970: Double(now)))
+        if let idx = history.daily.firstIndex(where: { $0.day == todayKey }) {
+            if today.tokens > history.daily[idx].tokens || today.cost > history.daily[idx].cost {
+                history.daily[idx] = DailyUsagePoint(
+                    day: todayKey,
+                    tokens: max(history.daily[idx].tokens, today.tokens),
+                    cost: max(history.daily[idx].cost, today.cost)
+                )
+            }
+        } else {
+            history.daily.append(DailyUsagePoint(day: todayKey, tokens: today.tokens, cost: today.cost))
+            history.daily.sort { $0.day < $1.day }
+            if history.daily.count > 30 { history.daily = Array(history.daily.suffix(30)) }
+            history.activeDays += 1
+        }
+        return history
+    }
+
+    static func mergeTodayIntoOwnHistory(_ existing: Record, scan: Record) -> Record? {
+        guard let windows = scan["periodWindows"] as? Record,
+              let todayWin = windows["today"] as? Record,
+              let todayKey = todayWin["key"] as? String, todayKey.count == 10,
+              let periods = scan["periods"] as? Record,
+              let today = periods["today"] as? Record else { return nil }
+        let todayTokens = int64Value(today["totalTokens"])
+        guard todayTokens > 0 else { return nil }
+        let todayCost = doubleValue(today["costUsd"])
+
+        var daily = existing["daily"] as? [Record] ?? []
+        if let existingIdx = daily.firstIndex(where: { $0["date"] as? String == todayKey }) {
+            let prevTok = int64Value(daily[existingIdx]["tokens"])
+            let prevCost = doubleValue(daily[existingIdx]["cost"])
+            if todayTokens <= prevTok && todayCost <= prevCost + 0.0001 {
+                return nil
+            }
+        }
+
+        // Build perClient and perModel maps from today's scan.
+        let clients = today["clients"] as? Record ?? [:]
+        let clientCosts = today["clientCosts"] as? Record ?? [:]
+        let cacheReads = today["clientCacheReads"] as? Record ?? [:]
+        let cacheWrites = today["clientCacheWrites"] as? Record ?? [:]
+        let outputs = today["clientOutputs"] as? Record ?? [:]
+        let unclassified = today["clientUnclassifiedTokens"] as? Record ?? [:]
+        var perClient: Record = [:]
+        for (client, rawTok) in clients {
+            let tok = int64Value(rawTok)
+            guard tok > 0 else { continue }
+            var row: Record = [
+                "tokens": tok,
+                "cost": doubleValue(clientCosts[client]),
+                "cacheReadTokens": int64Value(cacheReads[client]),
+                "outputTokens": int64Value(outputs[client]),
+                "unclassifiedTokens": int64Value(unclassified[client])
+            ]
+            let cw = int64Value(cacheWrites[client])
+            if cw > 0 { row["cacheWriteTokens"] = cw }
+            perClient[client] = row
+        }
+        let models = today["models"] as? Record ?? [:]
+        let modelCosts = today["modelCosts"] as? Record ?? [:]
+        let modelCacheReads = today["modelCacheReads"] as? Record ?? [:]
+        let modelCacheWrites = today["modelCacheWrites"] as? Record ?? [:]
+        let modelOutputs = today["modelOutputs"] as? Record ?? [:]
+        let modelUnclassified = today["modelUnclassifiedTokens"] as? Record ?? [:]
+        var perModel: Record = [:]
+        for (model, rawTok) in models {
+            let tok = int64Value(rawTok)
+            guard tok > 0 else { continue }
+            var row: Record = [
+                "tokens": tok,
+                "cost": doubleValue(modelCosts[model]),
+                "cacheReadTokens": int64Value(modelCacheReads[model]),
+                "outputTokens": int64Value(modelOutputs[model]),
+                "unclassifiedTokens": int64Value(modelUnclassified[model])
+            ]
+            let cw = int64Value(modelCacheWrites[model])
+            if cw > 0 { row["cacheWriteTokens"] = cw }
+            perModel[model] = row
+        }
+
+        var next = existing
+        var dayEntry: Record = daily.first(where: { $0["date"] as? String == todayKey }) ?? ["date": todayKey]
+        dayEntry["date"] = todayKey
+        dayEntry["tokens"] = max(int64Value(dayEntry["tokens"]), todayTokens)
+        dayEntry["cost"] = max(doubleValue(dayEntry["cost"]), todayCost)
+        dayEntry["cacheReadTokens"] = max(int64Value(dayEntry["cacheReadTokens"]), int64Value(today["cacheReadTokens"]))
+        dayEntry["cacheWriteTokens"] = max(int64Value(dayEntry["cacheWriteTokens"]), int64Value(today["cacheWriteTokens"]))
+        dayEntry["outputTokens"] = max(int64Value(dayEntry["outputTokens"]), int64Value(today["outputTokens"]))
+        dayEntry["unclassifiedTokens"] = int64Value(today["unclassifiedTokens"])
+        dayEntry["tokenComponentsAvailable"] = true
+        dayEntry["perClient"] = perClient
+        dayEntry["perModel"] = perModel
+
+        var addedDay = false
+        if let idx = daily.firstIndex(where: { $0["date"] as? String == todayKey }) {
+            daily[idx] = dayEntry
+        } else {
+            daily.append(dayEntry)
+            daily.sort { ($0["date"] as? String ?? "") < ($1["date"] as? String ?? "") }
+            addedDay = true
+        }
+        next["daily"] = daily
+
+        if var dailyTotals = existing["dailyTotals"] as? [Record] {
+            var dt: Record = dailyTotals.first(where: { $0["date"] as? String == todayKey }) ?? ["date": todayKey]
+            dt["date"] = todayKey
+            dt["tokens"] = dayEntry["tokens"]
+            dt["cost"] = dayEntry["cost"]
+            if let idx = dailyTotals.firstIndex(where: { $0["date"] as? String == todayKey }) {
+                dailyTotals[idx] = dt
+            } else {
+                dailyTotals.append(dt)
+                dailyTotals.sort { ($0["date"] as? String ?? "") < ($1["date"] as? String ?? "") }
+            }
+            next["dailyTotals"] = dailyTotals
+        }
+
+        if let monthWin = windows["month"] as? Record,
+           let monthKey = monthWin["key"] as? String, monthKey.count == 7,
+           let month = periods["month"] as? Record,
+           var monthly = existing["monthly"] as? [Record] {
+            let mTok = int64Value(month["totalTokens"])
+            let mCost = doubleValue(month["costUsd"])
+            if mTok > 0 {
+                var mEntry: Record = monthly.first(where: { $0["month"] as? String == monthKey }) ?? ["month": monthKey]
+                mEntry["month"] = monthKey
+                mEntry["tokens"] = max(int64Value(mEntry["tokens"]), mTok)
+                mEntry["cost"] = max(doubleValue(mEntry["cost"]), mCost)
+                if let idx = monthly.firstIndex(where: { $0["month"] as? String == monthKey }) {
+                    monthly[idx] = mEntry
+                } else {
+                    monthly.append(mEntry)
+                    monthly.sort { ($0["month"] as? String ?? "") < ($1["month"] as? String ?? "") }
+                }
+                next["monthly"] = monthly
+            }
+        }
+
+        if var summary = existing["summary"] as? Record {
+            if addedDay {
+                summary["activeDays"] = int64Value(summary["activeDays"]) + 1
+            }
+            if let allTime = periods["allTime"] as? Record {
+                summary["totalTokens"] = max(int64Value(summary["totalTokens"]), int64Value(allTime["totalTokens"]))
+                summary["totalCost"] = max(doubleValue(summary["totalCost"]), doubleValue(allTime["costUsd"]))
+            }
+            summary["peakDayTokens"] = max(int64Value(summary["peakDayTokens"]), int64Value(dayEntry["tokens"]))
+            next["summary"] = summary
+        }
+
+        return next
+    }
+
     static func providerDetails(_ records: [Record], accounts: [Account],
                                 perClientHistory: [String: [DailyUsagePoint]], now: Int64) -> [ProviderDetail] {
         struct PeriodAcc {
@@ -252,6 +589,7 @@ enum Bridge {
 
         let periodKeys = ["today", "month", "allTime"]
         var accumulators: [String: [PeriodAcc]] = [:]
+        var weekAccs: [String: PeriodAcc] = [:]
         var seenDeviceIds = Set<String>()
         var seenLabels = Set<String>()
 
@@ -266,6 +604,21 @@ enum Bridge {
                 label = "\(baseLabel) \(ordinal)"
             }
             let stats = (device["periods"] as? Record) ?? device
+
+            // Build unambiguous model -> client lookup from this device's month/allTime clientModels
+            var modelOwners: [String: Set<String>] = [:]
+            for key in ["month", "allTime", "today"] {
+                if let p = stats[key] as? Record, let cm = p["clientModels"] as? Record {
+                    for (rawClient, rawModels) in cm {
+                        let ck = rawClient.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        guard !ck.isEmpty, let mMap = rawModels as? Record else { continue }
+                        for modelName in mMap.keys {
+                            modelOwners[modelName, default: []].insert(ck)
+                        }
+                    }
+                }
+            }
+
             for (pIndex, key) in periodKeys.enumerated() {
                 guard !periodExpired(device, key: key, now: now),
                       let period = stats[key] as? Record,
@@ -309,6 +662,113 @@ enum Bridge {
                     accumulators[clientKey] = list
                 }
             }
+
+            // Rolling 7-day accumulation per provider for this device
+            let (startKey, todayKey) = sevenDayWindow(for: device, now: now)
+            var historyToday: Record?
+
+            func accumulateHistoryDay(_ entry: Record) {
+                var activeClients = Set<String>()
+                if let perClient = entry["perClient"] as? Record {
+                    for (rawClient, rawVal) in perClient {
+                        guard let dict = rawVal as? Record else { continue }
+                        let ck = rawClient.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        guard !ck.isEmpty else { continue }
+                        let tok = int64Value(dict["tokens"])
+                        let cst = doubleValue(dict["cost"])
+                        guard tok > 0 || cst > 0 else { continue }
+                        activeClients.insert(ck)
+                        var acc = weekAccs[ck] ?? PeriodAcc()
+                        acc.tokens += tok
+                        acc.cost += cst
+                        acc.cacheRead += int64Value(dict["cacheReadTokens"])
+                        acc.cacheWrite += int64Value(dict["cacheWriteTokens"])
+                        acc.output += int64Value(dict["outputTokens"])
+                        acc.unclassified += int64Value(dict["unclassifiedTokens"])
+                        let prevDev = acc.devices[label] ?? (0, 0)
+                        acc.devices[label] = (prevDev.0 + tok, prevDev.1 + cst)
+                        weekAccs[ck] = acc
+                    }
+                }
+                if let perModel = entry["perModel"] as? Record {
+                    for (modelName, rawVal) in perModel {
+                        guard let dict = rawVal as? Record else { continue }
+                        let mTok = int64Value(dict["tokens"])
+                        let mCost = doubleValue(dict["cost"])
+                        guard mTok > 0 || mCost > 0 else { continue }
+                        let owners = (modelOwners[modelName] ?? []).intersection(activeClients)
+                        let owner: String?
+                        if owners.count == 1 {
+                            owner = owners.first
+                        } else if activeClients.count == 1 {
+                            owner = activeClients.first
+                        } else {
+                            owner = nil
+                        }
+                        if let owner {
+                            var acc = weekAccs[owner] ?? PeriodAcc()
+                            let prevMod = acc.models[modelName] ?? (0, 0)
+                            acc.models[modelName] = (prevMod.0 + mTok, prevMod.1 + mCost)
+                            weekAccs[owner] = acc
+                        }
+                    }
+                }
+            }
+
+            if let recent = device["recentDaily"] as? [Record] {
+                for entry in recent {
+                    guard let date = entry["date"] as? String else { continue }
+                    if date == todayKey {
+                        historyToday = entry
+                        continue
+                    }
+                    guard date >= startKey && date < todayKey else { continue }
+                    accumulateHistoryDay(entry)
+                }
+            }
+
+            let liveToday = periodExpired(device, key: "today", now: now) ? nil : (stats["today"] as? Record)
+            let liveTokens = int64Value(liveToday?["totalTokens"])
+            let histTodayTokens = int64Value(historyToday?["tokens"])
+            if let liveToday, liveTokens >= histTodayTokens,
+               let clients = liveToday["clients"] as? Record {
+                let clientCosts = liveToday["clientCosts"] as? Record ?? [:]
+                let cacheReads = liveToday["clientCacheReads"] as? Record ?? [:]
+                let cacheWrites = liveToday["clientCacheWrites"] as? Record ?? [:]
+                let outputs = liveToday["clientOutputs"] as? Record ?? [:]
+                let unclassified = liveToday["clientUnclassifiedTokens"] as? Record ?? [:]
+                let clientModels = liveToday["clientModels"] as? Record ?? [:]
+                let clientModelCosts = liveToday["clientModelCosts"] as? Record ?? [:]
+                for (rawClient, rawTokens) in clients {
+                    let ck = rawClient.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard !ck.isEmpty else { continue }
+                    let tok = int64Value(rawTokens)
+                    let cst = doubleValue(clientCosts[rawClient])
+                    guard tok > 0 || cst > 0 else { continue }
+                    var acc = weekAccs[ck] ?? PeriodAcc()
+                    acc.tokens += tok
+                    acc.cost += cst
+                    acc.cacheRead += int64Value(cacheReads[rawClient])
+                    acc.cacheWrite += int64Value(cacheWrites[rawClient])
+                    acc.output += int64Value(outputs[rawClient])
+                    acc.unclassified += int64Value(unclassified[rawClient])
+                    let prevDev = acc.devices[label] ?? (0, 0)
+                    acc.devices[label] = (prevDev.0 + tok, prevDev.1 + cst)
+                    if let mMap = clientModels[rawClient] as? Record {
+                        let mCostMap = clientModelCosts[rawClient] as? Record ?? [:]
+                        for (modelName, rawMTok) in mMap {
+                            let mTok = int64Value(rawMTok)
+                            let mCost = doubleValue(mCostMap[modelName])
+                            guard mTok > 0 || mCost > 0 else { continue }
+                            let prevMod = acc.models[modelName] ?? (0, 0)
+                            acc.models[modelName] = (prevMod.0 + mTok, prevMod.1 + mCost)
+                        }
+                    }
+                    weekAccs[ck] = acc
+                }
+            } else if let historyToday {
+                accumulateHistoryDay(historyToday)
+            }
         }
 
         // Also ensure every provider that has an active account appears even if 0 usage yet.
@@ -322,36 +782,42 @@ enum Bridge {
             }
         }
 
-        func sortedRows(_ map: [String: (Int64, Double)], limit: Int? = nil) -> [UsageRow] {
-            var rows: [UsageRow] = []
-            rows.reserveCapacity(map.count)
-            for (name, stats) in map {
-                rows.append(UsageRow(name: name, tokens: stats.0, cost: stats.1))
-            }
-            rows.sort { a, b in
-                a.tokens == b.tokens ? a.name < b.name : a.tokens > b.tokens
-            }
-            if let limit, rows.count > limit { return Array(rows.prefix(limit)) }
-            return rows
+        func buildPeriod(_ acc: PeriodAcc) -> ProviderPeriod {
+            let accounted = acc.cacheRead + acc.cacheWrite + acc.output + acc.unclassified
+            let input = acc.tokens > accounted ? acc.tokens - accounted : 0
+            return ProviderPeriod(
+                tokens: acc.tokens,
+                cost: acc.cost,
+                inputTokens: input,
+                outputTokens: acc.output,
+                cacheReadTokens: acc.cacheRead,
+                cacheWriteTokens: acc.cacheWrite,
+                devices: sortedUsageRows(acc.devices),
+                models: sortedUsageRows(acc.models, limit: 20)
+            )
         }
 
+        let todayKey = dayKey(Date(timeIntervalSince1970: Double(now)))
         var details: [ProviderDetail] = []
         for (key, list) in accumulators {
-            let builtPeriods = list.map { acc -> ProviderPeriod in
-                let accounted = acc.cacheRead + acc.cacheWrite + acc.output + acc.unclassified
-                let input = acc.tokens > accounted ? acc.tokens - accounted : 0
-                return ProviderPeriod(
-                    tokens: acc.tokens,
-                    cost: acc.cost,
-                    inputTokens: input,
-                    outputTokens: acc.output,
-                    cacheReadTokens: acc.cacheRead,
-                    cacheWriteTokens: acc.cacheWrite,
-                    devices: sortedRows(acc.devices),
-                    models: sortedRows(acc.models, limit: 20)
-                )
+            let builtPeriods = list.map(buildPeriod)
+            let builtWeek = buildPeriod(weekAccs[key] ?? list[0])
+
+            var daily = perClientHistory[key] ?? []
+            if builtPeriods[0].tokens > 0 {
+                if let idx = daily.firstIndex(where: { $0.day == todayKey }) {
+                    daily[idx] = DailyUsagePoint(
+                        day: todayKey,
+                        tokens: max(daily[idx].tokens, builtPeriods[0].tokens),
+                        cost: max(daily[idx].cost, builtPeriods[0].cost)
+                    )
+                } else if !daily.isEmpty {
+                    daily.append(DailyUsagePoint(day: todayKey, tokens: builtPeriods[0].tokens, cost: builtPeriods[0].cost))
+                    daily.sort { $0.day < $1.day }
+                    if daily.count > 30 { daily = Array(daily.suffix(30)) }
+                }
             }
-            let daily = perClientHistory[key] ?? []
+
             let last30Tokens: Int64
             let last30Cost: Double
             if !daily.isEmpty {
@@ -365,6 +831,7 @@ enum Bridge {
                 key: key,
                 name: providerDisplayName(key),
                 periods: builtPeriods,
+                weekPeriod: builtWeek,
                 last30DaysTokens: last30Tokens,
                 last30DaysCost: last30Cost,
                 daily: daily

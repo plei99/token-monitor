@@ -81,6 +81,18 @@ final class Hub {
         try changed(HistoryPayload.self, at: base.appendingPathComponent("api/history"), previousHash: previousHash)
     }
 
+    /// Fetch the raw `history` object for a single device ID (used rarely to roll
+    /// today's live usage into the Hub's persistent daily history without losing prior days).
+    func ownHistory(deviceId: String) throws -> [String: Any]? {
+        let url = base.appendingPathComponent("api/devices").appending(queryItems: [
+            URLQueryItem(name: "sessions", value: "0")
+        ])
+        let response = try request(URLRequest(url: url))
+        guard let root = (try? JSONSerialization.jsonObject(with: response)) as? [String: Any],
+              let devices = root["devices"] as? [[String: Any]] else { return nil }
+        return devices.first(where: { $0["deviceId"] as? String == deviceId })?["history"] as? [String: Any]
+    }
+
     private func changed<T: Decodable>(_ type: T.Type, at url: URL, previousHash: Data?) throws -> (T, Data)? {
         let response = try request(URLRequest(url: url))
         let digest = Data(SHA256.hash(data: response))
@@ -222,11 +234,120 @@ private struct DeviceList: Decodable {
 
     struct Device: Decodable {
         private enum Field: String, CodingKey {
-            case deviceId, updatedAt, receivedAt, periodWindows, limits, trackedClients
+            case deviceId, updatedAt, receivedAt, periodWindows, limits, trackedClients, history
             case periods, today, month, allTime, totalTokens, costUsd, clients, clientCosts
             case models, modelCosts
             case clientCacheReads, clientCacheWrites, clientOutputs, clientUnclassifiedTokens
             case clientModels, clientModelCosts
+        }
+
+        private struct HistorySlice: Decodable {
+            let daily: [RecentDay]
+            private enum Field: String, CodingKey { case daily }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: Field.self)
+                let all = (try? c.decodeIfPresent([RecentDay].self, forKey: .daily)) ?? []
+                let dayKey = #/[0-9]{4}-[0-9]{2}-[0-9]{2}/#
+                daily = Array(all.filter { $0.date.wholeMatch(of: dayKey) != nil }
+                    .sorted { $0.date < $1.date }
+                    .suffix(10))
+            }
+        }
+
+        private struct RecentDay: Decodable {
+            let date: String
+            let tokens: Int64
+            let cost: Double
+            let perClient: [String: ClientEntry]
+            let perModel: [String: ModelEntry]
+
+            private enum Field: String, CodingKey { case date, tokens, cost, perClient, perModel }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: Field.self)
+                date = (try? c.decodeIfPresent(String.self, forKey: .date)) ?? ""
+                cost = max(0, (try? c.decodeIfPresent(Double.self, forKey: .cost)) ?? 0)
+                if let t = try? c.decode(Int64.self, forKey: .tokens) {
+                    tokens = max(0, t)
+                } else {
+                    let d = (try? c.decodeIfPresent(Double.self, forKey: .tokens)) ?? 0
+                    tokens = max(0, Int64(d.rounded(.towardZero)))
+                }
+                perClient = (try? c.decodeIfPresent([String: ClientEntry].self, forKey: .perClient)) ?? [:]
+                perModel = (try? c.decodeIfPresent([String: ModelEntry].self, forKey: .perModel)) ?? [:]
+            }
+
+            var record: [String: Any] {
+                var clients = [String: [String: Any]]()
+                for (k, v) in perClient {
+                    clients[k] = [
+                        "tokens": v.tokens,
+                        "cost": v.cost,
+                        "cacheReadTokens": v.cacheReadTokens,
+                        "cacheWriteTokens": v.cacheWriteTokens,
+                        "outputTokens": v.outputTokens,
+                        "unclassifiedTokens": v.unclassifiedTokens
+                    ]
+                }
+                var models = [String: [String: Any]]()
+                for (k, v) in perModel {
+                    models[k] = ["tokens": v.tokens, "cost": v.cost]
+                }
+                return [
+                    "date": date,
+                    "tokens": tokens,
+                    "cost": cost,
+                    "perClient": clients,
+                    "perModel": models
+                ]
+            }
+        }
+
+        private struct ClientEntry: Decodable {
+            let tokens: Int64
+            let cost: Double
+            let cacheReadTokens: Int64
+            let cacheWriteTokens: Int64
+            let outputTokens: Int64
+            let unclassifiedTokens: Int64
+
+            private enum Field: String, CodingKey {
+                case tokens, cost, cacheReadTokens, cacheWriteTokens, outputTokens, unclassifiedTokens
+            }
+
+            private static func readInt(_ c: KeyedDecodingContainer<Field>, _ key: Field) -> Int64 {
+                if let t = try? c.decode(Int64.self, forKey: key) { return max(0, t) }
+                let d = (try? c.decodeIfPresent(Double.self, forKey: key)) ?? 0
+                return max(0, Int64(d.rounded(.towardZero)))
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: Field.self)
+                tokens = Self.readInt(c, .tokens)
+                cost = max(0, (try? c.decodeIfPresent(Double.self, forKey: .cost)) ?? 0)
+                cacheReadTokens = Self.readInt(c, .cacheReadTokens)
+                cacheWriteTokens = Self.readInt(c, .cacheWriteTokens)
+                outputTokens = Self.readInt(c, .outputTokens)
+                unclassifiedTokens = Self.readInt(c, .unclassifiedTokens)
+            }
+        }
+
+        private struct ModelEntry: Decodable {
+            let tokens: Int64
+            let cost: Double
+
+            private enum Field: String, CodingKey { case tokens, cost }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: Field.self)
+                if let t = try? c.decode(Int64.self, forKey: .tokens) {
+                    tokens = max(0, t)
+                } else {
+                    let d = (try? c.decodeIfPresent(Double.self, forKey: .tokens)) ?? 0
+                    tokens = max(0, Int64(d.rounded(.towardZero)))
+                }
+                cost = max(0, (try? c.decodeIfPresent(Double.self, forKey: .cost)) ?? 0)
+            }
         }
 
         let record: [String: Any]
@@ -238,6 +359,9 @@ private struct DeviceList: Decodable {
             var row: [String: Any] = ["deviceId": id]
             for key in [Field.updatedAt, .receivedAt, .periodWindows, .limits, .trackedClients] where root.contains(key) {
                 row[key.rawValue] = try root.decode(JSONValue.self, forKey: key).value
+            }
+            if root.contains(.history), let slice = try? root.decodeIfPresent(HistorySlice.self, forKey: .history), !slice.daily.isEmpty {
+                row["recentDaily"] = slice.daily.map(\.record)
             }
             let nested = root.contains(.periods) && ((try? root.decodeNil(forKey: .periods)) != true)
             let source = nested ? try root.nestedContainer(keyedBy: Field.self, forKey: .periods) : root

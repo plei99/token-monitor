@@ -510,7 +510,12 @@ struct KelvinPanel: View {
 
     private var palette: Palette { Palette(scheme: scheme) }
     private var period: Period? {
-        snapshot.periods.indices.contains(periodIndex) ? snapshot.periods[periodIndex] : nil
+        switch periodIndex {
+        case 0: return snapshot.periods.indices.contains(0) ? snapshot.periods[0] : nil
+        case 1: return snapshot.week ?? (snapshot.periods.indices.contains(0) ? snapshot.periods[0] : nil)
+        case 2: return snapshot.periods.indices.contains(1) ? snapshot.periods[1] : nil
+        default: return snapshot.periods.indices.contains(2) ? snapshot.periods[2] : nil
+        }
     }
     private var anchorSource: HoverAnchorSource { isPopout ? .popout : .popover }
 
@@ -574,8 +579,8 @@ struct KelvinPanel: View {
         HStack {
             brandMark
             Spacer()
-            tabs(["Day", "Month", "Total"], selected: periodIndex) { periodIndex = $0 }
-                .frame(width: 174)
+            tabs(["Day", "7D", "Month", "Total"], selected: periodIndex) { periodIndex = $0 }
+                .frame(width: 214)
         }
         HStack(alignment: .firstTextBaseline) {
             Text("Total tokens")
@@ -1566,8 +1571,7 @@ private struct ProviderDetailView: View {
                 }
 
                 // Token composition (Input / Output / Cache read / Cache write)
-                if let detail, detail.periods.indices.contains(periodIndex) {
-                    let p = detail.periods[periodIndex]
+                if let detail, let p = selectedProviderPeriod(detail: detail) {
                     if p.inputTokens + p.outputTokens + p.cacheReadTokens + p.cacheWriteTokens > 0 {
                         tokenCompositionSection(period: p, accent: accent)
                     }
@@ -1582,10 +1586,20 @@ private struct ProviderDetailView: View {
         }
     }
 
+    private func selectedProviderPeriod(detail: ProviderDetail) -> ProviderPeriod? {
+        switch periodIndex {
+        case 0: return detail.periods.indices.contains(0) ? detail.periods[0] : nil
+        case 1: return detail.weekPeriod ?? (detail.periods.indices.contains(0) ? detail.periods[0] : nil)
+        case 2: return detail.periods.indices.contains(1) ? detail.periods[1] : nil
+        default: return detail.periods.indices.contains(2) ? detail.periods[2] : nil
+        }
+    }
+
     private var periodLabel: String {
         switch periodIndex {
         case 0: return "Day"
-        case 1: return "Month"
+        case 1: return "7D"
+        case 2: return "Month"
         default: return "Total"
         }
     }
@@ -1718,6 +1732,9 @@ private struct ProviderDetailView: View {
 
         let todayTokens = detail?.periods.indices.contains(0) == true ? detail!.periods[0].tokens : (fallbackRow(0)?.tokens ?? 0)
         let todayCost = detail?.periods.indices.contains(0) == true ? detail!.periods[0].cost : (fallbackRow(0)?.cost ?? 0)
+        let weekFallback = snapshot.week?.tools.first { $0.name.lowercased() == choice.name.lowercased() }
+        let weekTokens = detail?.weekPeriod?.tokens ?? weekFallback?.tokens ?? todayTokens
+        let weekCost = detail?.weekPeriod?.cost ?? weekFallback?.cost ?? todayCost
         let last30Tokens = detail?.last30DaysTokens ?? (fallbackRow(1)?.tokens ?? 0)
         let last30Cost = detail?.last30DaysCost ?? (fallbackRow(1)?.cost ?? 0)
         let allTokens = detail?.periods.indices.contains(2) == true ? detail!.periods[2].tokens : (fallbackRow(2)?.tokens ?? 0)
@@ -1727,8 +1744,9 @@ private struct ProviderDetailView: View {
             Text("Usage across all devices")
                 .font(.ui(12, .semibold))
                 .foregroundStyle(palette.muted)
-            HStack(spacing: 8) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 summaryBox(label: "Today", cost: todayCost, tokens: todayTokens)
+                summaryBox(label: "Last 7d", cost: weekCost, tokens: weekTokens)
                 summaryBox(label: "Last 30d", cost: last30Cost, tokens: last30Tokens)
                 summaryBox(label: "All time", cost: allCost, tokens: allTokens)
             }
@@ -2528,6 +2546,7 @@ private struct TrendsView: View {
     }
 
     private enum RangeOption: String, CaseIterable {
+        case days7 = "7D"
         case days14 = "14D"
         case days30 = "30D"
         case months12 = "12M"
@@ -2707,6 +2726,8 @@ private struct TrendsView: View {
 
     private func makeBuckets(history: TrendHistory) -> [TrendBucket] {
         switch range {
+        case .days7:
+            return TrendSeriesBuilder.dailyBuckets(history: history, count: 7, now: now)
         case .days14:
             return TrendSeriesBuilder.dailyBuckets(history: history, count: 14, now: now)
         case .days30:

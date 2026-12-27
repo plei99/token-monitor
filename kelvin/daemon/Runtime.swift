@@ -51,6 +51,8 @@ final class Runtime {
     private var hubHash: Data?
     private var historyHash: Data?
     private var lastHistoryAt: Int64 = 0
+    private var lastOwnHistorySyncAt: Int64 = 0
+    private var lastOwnHistoryDay: String?
     private var cachedHistory: TrendHistory?
     private var cachedPerClientHistory: [String: [DailyUsagePoint]] = [:]
     private var remoteReady = false
@@ -102,6 +104,8 @@ final class Runtime {
             hubHash = nil
             historyHash = nil
             lastHistoryAt = 0
+            lastOwnHistorySyncAt = 0
+            lastOwnHistoryDay = nil
             cachedHistory = nil
             cachedPerClientHistory = [:]
             records = []
@@ -313,6 +317,18 @@ final class Runtime {
         reloadConfiguration()
         guard remoteReady, let hub, lease != nil, !inspection else { return 0 }
         var body: Record = usage == 1 ? scan ?? [:] : ["deviceId": id, "limitsOnly": true]
+        if usage == 1, !once, !inspection {
+            let now = kmClock()
+            let todayKey = ((body["periodWindows"] as? Record)?["today"] as? Record)?["key"] as? String
+            if lastOwnHistoryDay != todayKey || now - lastOwnHistorySyncAt >= 900 {
+                if let existing = try? hub.ownHistory(deviceId: id),
+                   let merged = Bridge.mergeTodayIntoOwnHistory(existing, scan: body) {
+                    body["history"] = merged
+                }
+                lastOwnHistorySyncAt = now
+                lastOwnHistoryDay = todayKey
+            }
+        }
         if quotas == 1 && !limits.isEmpty {
             var summary = previous?["limits"] as? Record ?? [:]
             summary["providers"] = limits
@@ -400,7 +416,6 @@ final class Runtime {
         // the initial remote projection is already on screen.
         if status == 2, !needsProjection, !forceNextScan, !once, !inspection, current.status == "Synced" { return 0 }
         if status != 2 && status != -1 { refreshHistory(now: now) }
-        next.history = cachedHistory
         let runProjection = needsProjection || projectionDirty
         do {
             var deadline = nextExpiry
@@ -415,6 +430,7 @@ final class Runtime {
                     }
                     if !localMode || scan != nil {
                         next.periods = try Bridge.project(devices.map { Bridge.compact($0) }, using: kelvin_periods)
+                        next.week = Bridge.weekPeriod(devices, now: now)
                     }
                     next.accounts = settings["limitsEnabled"] as? Bool == false ? [] :
                         try Bridge.accounts(devices, local: id, verified: verified, previous: current.accounts,
@@ -426,9 +442,10 @@ final class Runtime {
                 }
                 next.updated = now
             }
+            next.history = Bridge.patchTodayHistory(cachedHistory, today: next.periods.first, now: now)
             let unchanged = next.status == current.status && next.periods == current.periods &&
-                next.accounts == current.accounts && next.history == current.history &&
-                next.providers == current.providers
+                next.week == current.week && next.accounts == current.accounts &&
+                next.history == current.history && next.providers == current.providers
             if inspection || once || manualRefresh || !unchanged || current.updated <= 0 || now < current.updated || now - current.updated >= 600 {
                 if inspection { try Storage.prepare() }
                 let data = try JSONEncoder().encode(next)

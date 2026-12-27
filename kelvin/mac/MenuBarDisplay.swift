@@ -11,6 +11,9 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
     case tokens
     case cost
     case both
+    case tokensWeek
+    case costWeek
+    case bothWeek
     case tokensMonth
     case costMonth
     case bothMonth
@@ -24,6 +27,7 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
     enum Group: String, CaseIterable {
         case limits = "Limits"
         case today = "Today"
+        case week = "Last 7 Days"
         case month = "This Month"
         case allTime = "All Time"
         case minimal = "Minimal"
@@ -35,6 +39,8 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
             return .limits
         case .tokens, .cost, .both:
             return .today
+        case .tokensWeek, .costWeek, .bothWeek:
+            return .week
         case .tokensMonth, .costMonth, .bothMonth:
             return .month
         case .tokensAll, .costAll, .bothAll:
@@ -54,6 +60,9 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
         case .tokens: return "Tokens today"
         case .cost: return "Cost today"
         case .both: return "Tokens + Cost today"
+        case .tokensWeek: return "Tokens last 7 days"
+        case .costWeek: return "Cost last 7 days"
+        case .bothWeek: return "Tokens + Cost last 7 days"
         case .tokensMonth: return "Tokens this month"
         case .costMonth: return "Cost this month"
         case .bothMonth: return "Tokens + Cost this month"
@@ -74,6 +83,9 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
         case .tokens: return "Tokens today"
         case .cost: return "Cost today"
         case .both: return "Tokens + Cost"
+        case .tokensWeek: return "Tokens 7d"
+        case .costWeek: return "Cost 7d"
+        case .bothWeek: return "7d both"
         case .tokensMonth: return "Tokens month"
         case .costMonth: return "Cost month"
         case .bothMonth: return "Month both"
@@ -275,6 +287,7 @@ enum MenuBarRenderer {
 
     static func content(for snapshot: Snapshot, mode: MenuBarMode, providers: [String] = [], now: Int64) -> MenuBarContent {
         let today = snapshot.periods.indices.contains(0) ? snapshot.periods[0] : nil
+        let week = snapshot.week ?? today
         let month = snapshot.periods.indices.contains(1) ? snapshot.periods[1] : nil
         let allTime = snapshot.periods.indices.contains(2) ? snapshot.periods[2] : nil
         let accounts = filteredAccounts(snapshot, providers: providers)
@@ -319,6 +332,12 @@ enum MenuBarRenderer {
             return usageText(today, includeTokens: false, includeCost: true, prefixSigma: false)
         case .both:
             return usageText(today, includeTokens: true, includeCost: true, prefixSigma: false)
+        case .tokensWeek:
+            return usageText(week, includeTokens: true, includeCost: false, prefixSigma: true)
+        case .costWeek:
+            return usageText(week, includeTokens: false, includeCost: true, prefixSigma: false)
+        case .bothWeek:
+            return usageText(week, includeTokens: true, includeCost: true, prefixSigma: false)
         case .tokensMonth:
             return usageText(month, includeTokens: true, includeCost: false, prefixSigma: true)
         case .costMonth:

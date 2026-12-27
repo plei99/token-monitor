@@ -4,6 +4,7 @@ struct Snapshot: Codable, Equatable {
     var updated: Int64 = 0 // Unix seconds
     var status: String = "Connecting"
     var periods: [Period] = [] // today, month, all time
+    var week: Period? = nil // rolling last 7 days across all devices
     var accounts: [Account] = []
     var history: TrendHistory? = nil
     var providers: [ProviderDetail]? = nil
@@ -22,6 +23,7 @@ struct ProviderDetail: Codable, Identifiable, Equatable {
     var key: String
     var name: String
     var periods: [ProviderPeriod] // today, month, all time
+    var weekPeriod: ProviderPeriod? = nil // rolling last 7 days
     var last30DaysTokens: Int64
     var last30DaysCost: Double
     var daily: [DailyUsagePoint] // up to last 30 days
