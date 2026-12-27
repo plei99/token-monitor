@@ -512,6 +512,24 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     }
 }
 
+private func continuousCornerMaskImage(radius: CGFloat) -> NSImage {
+    let edge = radius * 2 + 2
+    let size = NSSize(width: edge, height: edge)
+    let image = NSImage(size: size, flipped: false) { rect in
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        let shape = CALayer()
+        shape.frame = rect
+        shape.backgroundColor = NSColor.black.cgColor
+        shape.cornerRadius = radius
+        shape.cornerCurve = .continuous
+        shape.render(in: ctx)
+        return true
+    }
+    image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+    image.resizingMode = .stretch
+    return image
+}
+
 private func makeVibrantContainer(
     hosting view: AnyView,
     size: NSSize,
@@ -525,6 +543,7 @@ private func makeVibrantContainer(
     effect.state = state
     effect.autoresizingMask = [.width, .height]
     if cornerRadius > 0 {
+        effect.maskImage = continuousCornerMaskImage(radius: cornerRadius)
         effect.wantsLayer = true
         effect.layer?.cornerRadius = cornerRadius
         effect.layer?.cornerCurve = .continuous
@@ -556,6 +575,7 @@ private class HostedPanel: NSPanel {
             state: .active,
             cornerRadius: cornerRadius
         )
+        invalidateShadow()
     }
 
     func position(x: CGFloat, y: CGFloat, on screen: NSScreen) {
