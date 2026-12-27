@@ -91,6 +91,10 @@ enum MenuBarMode: String, CaseIterable, Identifiable {
         }
     }
 
+    var isLimitsMode: Bool {
+        group == .limits
+    }
+
     static func parse(_ raw: String?) -> MenuBarMode? {
         guard let raw else { return nil }
         return MenuBarMode(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -167,10 +171,71 @@ enum MenuBarRenderer {
         return Int(min(100, max(0, left)).rounded())
     }
 
-    private static func firstTwoPicks(_ snapshot: Snapshot, now: Int64) -> [AccountPick] {
+    private static func normalizedProviderKey(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func accountProviderKey(_ account: Account) -> String {
+        let nameKey = normalizedProviderKey(account.name)
+        if !nameKey.isEmpty { return nameKey }
+        if let prefix = account.id.split(separator: ":").first {
+            return normalizedProviderKey(String(prefix))
+        }
+        return ""
+    }
+
+    static func availableProviders(in snapshot: Snapshot) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for account in snapshot.accounts {
+            let key = accountProviderKey(account)
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            result.append(account.name)
+        }
+        return result
+    }
+
+    static func filteredAccounts(_ snapshot: Snapshot, providers: [String]) -> [Account] {
+        let wanted = providers.map(normalizedProviderKey).filter { !$0.isEmpty }
+        guard !wanted.isEmpty else { return snapshot.accounts }
+        var ordered: [Account] = []
+        for key in wanted {
+            for account in snapshot.accounts {
+                let nameKey = normalizedProviderKey(account.name)
+                let idPrefix = account.id.split(separator: ":").first.map { normalizedProviderKey(String($0)) } ?? ""
+                if (nameKey == key || idPrefix == key) && !ordered.contains(where: { $0.id == account.id }) {
+                    ordered.append(account)
+                }
+            }
+        }
+        return ordered
+    }
+
+    static func providerSummary(providers: [String], snapshot: Snapshot, mode: MenuBarMode) -> String {
+        if providers.isEmpty {
+            switch mode {
+            case .barsAllSessions, .limitsAllSessions:
+                return "Auto (first two active providers)"
+            case .barsSession:
+                return "Auto (lowest session across all providers)"
+            case .barsWeekly:
+                return "Auto (lowest weekly across all providers)"
+            case .bars:
+                return "Auto (lowest remaining across all providers)"
+            default:
+                return "Auto (all providers)"
+            }
+        }
+        if providers.count == 1 {
+            return "\(providers[0]) (Session · Weekly)"
+        }
+        return providers.joined(separator: " + ")
+    }
+
+    private static func firstTwoPicks(_ accounts: [Account], now: Int64) -> [AccountPick] {
         var seenProviders = Set<String>()
         var picks = [AccountPick]()
-        for account in snapshot.accounts {
+        for account in accounts {
             let key = account.name.lowercased()
             guard seenProviders.insert(key).inserted,
                   let pick = accountPick(account, now: now) else { continue }
@@ -180,9 +245,9 @@ enum MenuBarRenderer {
         return picks
     }
 
-    private static func worstPick(_ snapshot: Snapshot, now: Int64, kind: String?) -> AccountPick? {
+    private static func worstPick(_ accounts: [Account], now: Int64, kind: String?) -> AccountPick? {
         var best: (pick: AccountPick, score: Double)?
-        for account in snapshot.accounts {
+        for account in accounts {
             let windows = activeWindows(for: account, now: now)
             guard !windows.isEmpty, let base = accountPick(account, now: now) else { continue }
             let target: Quota?
@@ -208,10 +273,11 @@ enum MenuBarRenderer {
         return best?.pick
     }
 
-    static func content(for snapshot: Snapshot, mode: MenuBarMode, now: Int64) -> MenuBarContent {
+    static func content(for snapshot: Snapshot, mode: MenuBarMode, providers: [String] = [], now: Int64) -> MenuBarContent {
         let today = snapshot.periods.indices.contains(0) ? snapshot.periods[0] : nil
         let month = snapshot.periods.indices.contains(1) ? snapshot.periods[1] : nil
         let allTime = snapshot.periods.indices.contains(2) ? snapshot.periods[2] : nil
+        let accounts = filteredAccounts(snapshot, providers: providers)
 
         func usageText(_ period: Period?, includeTokens: Bool, includeCost: Bool, prefixSigma: Bool) -> MenuBarContent {
             guard let period else {
@@ -266,7 +332,7 @@ enum MenuBarRenderer {
         case .bothAll:
             return usageText(allTime, includeTokens: true, includeCost: true, prefixSigma: false)
         case .limitsAllSessions:
-            let picks = firstTwoPicks(snapshot, now: now)
+            let picks = firstTwoPicks(accounts, now: now)
             guard !picks.isEmpty else {
                 return usageText(today, includeTokens: true, includeCost: false, prefixSigma: true)
             }
@@ -300,7 +366,7 @@ enum MenuBarRenderer {
                 accessibilityLabel: "Token Monitor, \(picks[0].name) \(first) percent, \(picks[1].name) \(second) percent"
             )
         case .barsAllSessions:
-            let picks = firstTwoPicks(snapshot, now: now)
+            let picks = firstTwoPicks(accounts, now: now)
             guard !picks.isEmpty else {
                 return usageText(today, includeTokens: true, includeCost: false, prefixSigma: true)
             }
@@ -325,7 +391,7 @@ enum MenuBarRenderer {
             )
         case .barsSession, .barsWeekly, .bars:
             let kind: String? = mode == .barsSession ? "session" : mode == .barsWeekly ? "weekly" : nil
-            guard let pick = worstPick(snapshot, now: now, kind: kind) ?? worstPick(snapshot, now: now, kind: nil) else {
+            guard let pick = worstPick(accounts, now: now, kind: kind) ?? worstPick(accounts, now: now, kind: nil) else {
                 return usageText(today, includeTokens: true, includeCost: false, prefixSigma: true)
             }
             let top = clampedPercent(pick.primary.left)
@@ -414,32 +480,132 @@ struct SyncSummary: Equatable {
     }
 }
 
+struct QuotaPace: Equatable {
+    enum Stage: Equatable {
+        case reserve   // under even pace
+        case onPace    // within +/- 2%
+        case deficit   // ahead of even pace
+        case exhausted // 0% left
+    }
+
+    let expectedLeft: Double
+    let deltaPercent: Int      // positive = in reserve, negative = in deficit
+    let stage: Stage
+    let summary: String        // e.g. "On pace (+4% in reserve)" or "Ahead (-12% in deficit)"
+    let forecast: String       // e.g. "Lasts until reset" or "Runs out in 1d 4h"
+
+    static func evaluate(window: Quota, now: Int64) -> QuotaPace? {
+        let cycle = KelvinFormat.cycle(window.name)
+        guard cycle > 0, window.reset > now else { return nil }
+        let start = window.reset - cycle
+        let elapsed = now - start
+        guard elapsed > 0, elapsed < cycle else { return nil }
+
+        let actualLeft = min(100.0, max(0.0, window.left))
+        let expectedLeft = min(100.0, max(0.0, KelvinFormat.pace(now, start, window.reset) * 100.0))
+        let delta = Int((actualLeft - expectedLeft).rounded())
+
+        if actualLeft <= 0.5 {
+            return QuotaPace(
+                expectedLeft: expectedLeft,
+                deltaPercent: delta,
+                stage: .exhausted,
+                summary: "Limit reached",
+                forecast: "Resets in \(KelvinFormat.reset(window.reset - now))"
+            )
+        }
+
+        let stage: Stage
+        let summary: String
+        if delta >= 3 {
+            stage = .reserve
+            summary = "Pace: \(delta)% in reserve"
+        } else if delta <= -3 {
+            stage = .deficit
+            summary = "Pace: \(-delta)% in deficit"
+        } else {
+            stage = .onPace
+            summary = "Pace: On pace"
+        }
+
+        let used = 100.0 - actualLeft
+        let remainingWindow = Double(window.reset - now)
+        let forecast: String
+        if used >= 1.0 && elapsed >= 180 {
+            let burnPerSec = used / Double(elapsed)
+            let secsToEmpty = actualLeft / burnPerSec
+            if secsToEmpty < remainingWindow {
+                forecast = "Runs out in \(KelvinFormat.reset(max(60, Int64(secsToEmpty.rounded()))))"
+            } else {
+                forecast = "Lasts until reset"
+            }
+        } else {
+            forecast = "Lasts until reset"
+        }
+
+        return QuotaPace(
+            expectedLeft: expectedLeft,
+            deltaPercent: delta,
+            stage: stage,
+            summary: summary,
+            forecast: forecast
+        )
+    }
+}
+
 @MainActor
 final class PreferencesStore: ObservableObject {
     private static let defaultsKey = "trayContent"
+    private static let providersDefaultsKey = "trayLimitProviders"
     private static let settingsQueue = DispatchQueue(label: "TokenMonitor.settingsWriter", qos: .utility)
 
     @Published var menuBarMode: MenuBarMode
+    @Published var menuBarProviders: [String]
     @Published var desktopWidgetVisible: Bool
     @Published var loginStatus: SMAppService.Status
     @Published var syncSummary = SyncSummary()
     @Published var showingSettings = false
 
     var onMenuBarModeChanged: ((MenuBarMode) -> Void)?
+    var onMenuBarProvidersChanged: (([String]) -> Void)?
     var onDesktopWidgetToggled: ((Bool) -> Void)?
     var onLoginToggled: (() -> Void)?
 
+    private static func normalizeProviders(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in raw {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = trimmed.lowercased()
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
+    }
+
     init() {
+        let settings = Storage.read("settings.json")
         let initialMode: MenuBarMode
         if let saved = MenuBarMode.parse(UserDefaults.standard.string(forKey: Self.defaultsKey)) {
             initialMode = saved
-        } else if let fromFile = MenuBarMode.parse(Storage.read("settings.json")?["trayContent"] as? String) {
+        } else if let fromFile = MenuBarMode.parse(settings?["trayContent"] as? String) {
             initialMode = fromFile
             UserDefaults.standard.set(fromFile.rawValue, forKey: Self.defaultsKey)
         } else {
             initialMode = .tokens
         }
         menuBarMode = initialMode
+
+        if let savedProviders = UserDefaults.standard.stringArray(forKey: Self.providersDefaultsKey) {
+            menuBarProviders = Self.normalizeProviders(savedProviders)
+        } else if let fromFile = settings?["trayLimitProviders"] as? [String] {
+            let clean = Self.normalizeProviders(fromFile)
+            menuBarProviders = clean
+            UserDefaults.standard.set(clean, forKey: Self.providersDefaultsKey)
+        } else {
+            menuBarProviders = []
+        }
+
         UserDefaults.standard.register(defaults: ["desktopWidgetVisible": true])
         desktopWidgetVisible = UserDefaults.standard.bool(forKey: "desktopWidgetVisible")
         loginStatus = SMAppService.mainApp.status
@@ -460,6 +626,53 @@ final class PreferencesStore: ObservableObject {
             guard let updated = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) else { return }
             try? updated.write(to: url, options: .atomic)
         }
+    }
+
+    func setMenuBarProviders(_ providers: [String]) {
+        let clean = Self.normalizeProviders(providers)
+        guard menuBarProviders != clean else { return }
+        menuBarProviders = clean
+        UserDefaults.standard.set(clean, forKey: Self.providersDefaultsKey)
+        onMenuBarProvidersChanged?(clean)
+        Self.settingsQueue.async {
+            let url = Storage.original.appendingPathComponent("settings.json")
+            guard let data = try? Data(contentsOf: url),
+                  var json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+            if (json["trayLimitProviders"] as? [String]) == clean { return }
+            json["trayLimitProviders"] = clean
+            guard let updated = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) else { return }
+            try? updated.write(to: url, options: .atomic)
+        }
+    }
+
+    func toggleMenuBarProvider(_ provider: String) {
+        let key = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return }
+        var next = menuBarProviders
+        if let idx = next.firstIndex(where: { $0.lowercased() == key }) {
+            next.remove(at: idx)
+        } else {
+            next.append(provider.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        setMenuBarProviders(next)
+    }
+
+    func pinSingleMenuBarProvider(_ provider: String) {
+        let trimmed = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !menuBarMode.isLimitsMode {
+            setMenuBarMode(.barsAllSessions)
+        }
+        if menuBarProviders.count == 1 && menuBarProviders[0].lowercased() == trimmed.lowercased() {
+            setMenuBarProviders([])
+        } else {
+            setMenuBarProviders([trimmed])
+        }
+    }
+
+    func isMenuBarProviderSelected(_ provider: String) -> Bool {
+        let key = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return menuBarProviders.contains { $0.lowercased() == key }
     }
 
     func refreshRuntimeInfo() {

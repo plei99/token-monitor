@@ -40,6 +40,8 @@ private enum SurfaceKind {
 private struct Surface: View {
     @ObservedObject var display: Display
     @ObservedObject var preferences: PreferencesStore
+    @ObservedObject var navigation: NavigationState
+    @ObservedObject var hoverState: HoverPopoutState
     let kind: SurfaceKind
     let refresh: () -> Void
     var onPopOut: (() -> Void)? = nil
@@ -53,6 +55,8 @@ private struct Surface: View {
                 snapshot: display.state.snapshot,
                 now: display.state.now,
                 preferences: preferences,
+                navigation: navigation,
+                hoverState: hoverState,
                 isPopout: false,
                 refresh: refresh,
                 onPopOut: onPopOut
@@ -62,6 +66,8 @@ private struct Surface: View {
                 snapshot: display.state.snapshot,
                 now: display.state.now,
                 preferences: preferences,
+                navigation: navigation,
+                hoverState: hoverState,
                 isPopout: true,
                 refresh: refresh,
                 onPopOut: nil
@@ -94,6 +100,8 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
     private let widgetDisplay = Display()
     private let popoutDisplay = Display()
     private let preferences = PreferencesStore()
+    private let navigation = NavigationState()
+    private let hoverState = HoverPopoutState()
     private var latestSnapshot = Snapshot()
     private var panelVisible = false
     private var desktopVisible = false
@@ -114,14 +122,33 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
             self?.setStatus("Updating")
         }
         let popOut: () -> Void = { [weak self] in
+            self?.hoverState.hideImmediately()
             self?.shell?.presentPopout()
         }
         let shell = KelvinShell(
-            panel: AnyView(Surface(display: panelDisplay, preferences: preferences, kind: .popover, refresh: refresh, onPopOut: popOut)),
-            widget: AnyView(Surface(display: widgetDisplay, preferences: preferences, kind: .desktop, refresh: refresh)),
-            popout: AnyView(Surface(display: popoutDisplay, preferences: preferences, kind: .popout, refresh: refresh)),
+            panel: AnyView(Surface(display: panelDisplay, preferences: preferences, navigation: navigation, hoverState: hoverState, kind: .popover, refresh: refresh, onPopOut: popOut)),
+            widget: AnyView(Surface(display: widgetDisplay, preferences: preferences, navigation: navigation, hoverState: hoverState, kind: .desktop, refresh: refresh)),
+            popout: AnyView(Surface(display: popoutDisplay, preferences: preferences, navigation: navigation, hoverState: hoverState, kind: .popout, refresh: refresh)),
+            sideHistory: AnyView(QuotaSidePopoutView(state: hoverState)),
             refresh: refresh
         )
+        hoverState.onShowRequested = { [weak self] source in
+            self?.shell?.showSideHistory(for: source)
+        }
+        hoverState.onHideRequested = { [weak self] in
+            self?.shell?.hideSideHistory()
+        }
+        shell.onSideHistoryDismissed = { [weak self] in
+            self?.hoverState.clearWithoutCallback()
+        }
+        shell.onSelectView = { [weak self] view in
+            guard let self else { return }
+            self.preferences.showingSettings = false
+            self.navigation.select(view)
+            if view != .limits && view != .home {
+                self.hoverState.hideImmediately()
+            }
+        }
         shell.onPanelVisibilityChanged = { [weak self] visible in
             self?.setPanelVisible(visible)
         }
@@ -137,8 +164,26 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         shell.onSelectMenuBarMode = { [weak self] mode in
             self?.preferences.setMenuBarMode(mode)
         }
+        shell.currentMenuBarProviders = { [weak self] in
+            self?.preferences.menuBarProviders ?? []
+        }
+        shell.availableMenuBarProviders = { [weak self] in
+            guard let self else { return [] }
+            return MenuBarRenderer.availableProviders(in: self.latestSnapshot)
+        }
+        shell.onToggleMenuBarProvider = { [weak self] name in
+            guard let self else { return }
+            if !self.preferences.menuBarMode.isLimitsMode {
+                self.preferences.setMenuBarMode(.barsAllSessions)
+            }
+            self.preferences.toggleMenuBarProvider(name)
+        }
+        shell.onClearMenuBarProviders = { [weak self] in
+            self?.preferences.setMenuBarProviders([])
+        }
         shell.onOpenSettings = { [weak self] in
             guard let self else { return }
+            self.hoverState.hideImmediately()
             self.preferences.refreshRuntimeInfo()
             self.preferences.showingSettings = true
         }
@@ -146,6 +191,9 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
             self?.preferences.refreshRuntimeInfo()
         }
         preferences.onMenuBarModeChanged = { [weak self] _ in
+            self?.updateStatusItem()
+        }
+        preferences.onMenuBarProvidersChanged = { [weak self] _ in
             self?.updateStatusItem()
         }
         preferences.onDesktopWidgetToggled = { [weak self] show in
@@ -193,6 +241,7 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         if panelVisible { panelDisplay.update(snapshot: latestSnapshot, now: now) }
         if popoutVisible { popoutDisplay.update(snapshot: latestSnapshot, now: now) }
         if desktopVisible { widgetDisplay.update(snapshot: latestSnapshot, now: now) }
+        if hoverState.accountID != nil { hoverState.update(snapshot: latestSnapshot, now: now) }
     }
 
     private func setPopoutVisible(_ visible: Bool) {
@@ -203,8 +252,11 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
                 let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
                     Task { @MainActor [weak self] in
                         guard let self, self.popoutVisible else { return }
-                        self.popoutDisplay.update(snapshot: self.latestSnapshot,
-                                                  now: Int64(Date().timeIntervalSince1970))
+                        let now = Int64(Date().timeIntervalSince1970)
+                        self.popoutDisplay.update(snapshot: self.latestSnapshot, now: now)
+                        if self.hoverState.accountID != nil, self.hoverState.anchorSource == .popout {
+                            self.hoverState.update(snapshot: self.latestSnapshot, now: now)
+                        }
                     }
                 }
                 timer.tolerance = 3
@@ -214,6 +266,9 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         } else {
             popoutTimer?.invalidate()
             popoutTimer = nil
+            if hoverState.anchorSource == .popout {
+                hoverState.hideImmediately()
+            }
         }
     }
 
@@ -225,8 +280,11 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
                 let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
                     Task { @MainActor [weak self] in
                         guard let self, self.panelVisible else { return }
-                        self.panelDisplay.update(snapshot: self.latestSnapshot,
-                                                 now: Int64(Date().timeIntervalSince1970))
+                        let now = Int64(Date().timeIntervalSince1970)
+                        self.panelDisplay.update(snapshot: self.latestSnapshot, now: now)
+                        if self.hoverState.accountID != nil, self.hoverState.anchorSource == .popover {
+                            self.hoverState.update(snapshot: self.latestSnapshot, now: now)
+                        }
                     }
                 }
                 timer.tolerance = 3
@@ -236,6 +294,9 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         } else {
             panelTimer?.invalidate()
             panelTimer = nil
+            if hoverState.anchorSource == .popover {
+                hoverState.hideImmediately()
+            }
         }
     }
 
@@ -254,7 +315,12 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
     }
 
     private func updateStatusItem(now: Int64 = Int64(Date().timeIntervalSince1970)) {
-        let content = MenuBarRenderer.content(for: latestSnapshot, mode: preferences.menuBarMode, now: now)
+        let content = MenuBarRenderer.content(
+            for: latestSnapshot,
+            mode: preferences.menuBarMode,
+            providers: preferences.menuBarProviders,
+            now: now
+        )
         shell?.updateStatusItem(content)
     }
 
@@ -320,6 +386,7 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         updateStatusItem(now: now)
         if panelVisible { panelDisplay.update(snapshot: value, now: now) }
         if popoutVisible { popoutDisplay.update(snapshot: value, now: now) }
+        if hoverState.accountID != nil { hoverState.update(snapshot: value, now: now) }
         if desktopVisible {
             widgetDisplay.update(snapshot: value, now: now)
             scheduleWidgetBoundaryTimer()
@@ -344,6 +411,7 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         stopping = true
+        hoverState.hideImmediately()
         panelTimer?.invalidate()
         panelTimer = nil
         popoutTimer?.invalidate()

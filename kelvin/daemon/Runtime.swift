@@ -49,6 +49,10 @@ final class Runtime {
     private var settings: Record { preferences.value ?? [:] }
     private var credentials: Record { secrets.value?["credentials"] as? Record ?? [:] }
     private var hubHash: Data?
+    private var historyHash: Data?
+    private var lastHistoryAt: Int64 = 0
+    private var cachedHistory: TrendHistory?
+    private var cachedPerClientHistory: [String: [DailyUsagePoint]] = [:]
     private var remoteReady = false
     private var projectionDirty = true
     private var nextExpiry: Int64 = 0
@@ -96,6 +100,10 @@ final class Runtime {
             remoteReady = false
             hub = Hub(settings: settings, credentials: credentials)
             hubHash = nil
+            historyHash = nil
+            lastHistoryAt = 0
+            cachedHistory = nil
+            cachedPerClientHistory = [:]
             records = []
             projectionDirty = true
             forceNextScan = true
@@ -317,10 +325,58 @@ final class Runtime {
         }
     }
 
+    // The loop may read devices twice around an upload. Fetch optional history
+    // only on final publication, keeping the last good result on failure.
+    private func refreshHistory(now: Int64) {
+        guard !localMode, !once, !inspection, remoteReady, let hub,
+              cachedHistory == nil || manualRefresh || now - lastHistoryAt >= 600 else { return }
+        lastHistoryAt = now
+        if case let .changed(history, perClient, hash) = try? hub.historyIfChanged(previousHash: historyHash) {
+            cachedHistory = history
+            cachedPerClientHistory = perClient
+            historyHash = hash
+            projectionDirty = true
+        }
+    }
+
+    private func accumulateUsage(_ accounts: inout [Account], now: Int64) {
+        guard !accounts.isEmpty else { return }
+        let calendar = Calendar(identifier: .gregorian)
+        let date = Date(timeIntervalSince1970: Double(now))
+        let format = Date.ISO8601FormatStyle(timeZone: calendar.timeZone).year().month().day()
+        let today = date.formatted(format)
+        guard let start = calendar.date(byAdding: .day, value: -13, to: date) else { return }
+        let oldest = start.formatted(format)
+        for i in accounts.indices {
+            let previous = current.accounts.first { $0.id == accounts[i].id }
+            for j in accounts[i].windows.indices {
+                let quota = accounts[i].windows[j]
+                let old = previous?.windows.first { $0.name == quota.name }
+                var days = (old?.dailyUsage ?? []).filter { oldest <= $0.day && $0.day <= today }
+                // Seed the first observation just once, even if the previous
+                // snapshot predates daily accounting or comes from yesterday.
+                var used = 100 - quota.left
+                if let old, days.last?.day == today, let point = days.popLast() {
+                    used = point.used
+                    if old.reset == 0 || quota.reset == 0 || abs(old.reset - quota.reset) <= 90 {
+                        used += max(0, old.left - quota.left)
+                    } else if quota.reset > old.reset {
+                        used += max(0, 100 - quota.left)
+                    }
+                }
+                days.append(DailyQuotaPoint(day: today, used: (max(0, used) * 100).rounded() / 100))
+                accounts[i].windows[j].dailyUsage = days
+            }
+        }
+    }
+
     // A byte-identical response can cross a calendar boundary or quota reset.
     // Legacy devices without windows use UTC dates in usage.blood.
     private func expiry(_ devices: [Record], accounts: [Account], now: Int64) -> Int64 {
         var deadline = (now / 86400 + 1) * 86400
+        if !accounts.isEmpty, let day = Calendar.current.dateInterval(of: .day, for: Date(timeIntervalSince1970: Double(now))) {
+            deadline = min(deadline, Int64(day.end.timeIntervalSince1970))
+        }
         for device in devices {
             guard let windows = device["periodWindows"] as? Record else { continue }
             for name in ["today", "month"] {
@@ -343,11 +399,14 @@ final class Runtime {
         // Routine background scans should not pulse Updating/Synced twice when
         // the initial remote projection is already on screen.
         if status == 2, !needsProjection, !forceNextScan, !once, !inspection, current.status == "Synced" { return 0 }
+        if status != 2 && status != -1 { refreshHistory(now: now) }
+        next.history = cachedHistory
+        let runProjection = needsProjection || projectionDirty
         do {
             var deadline = nextExpiry
             let available = status != -1 && status != -3 && (localMode || !records.isEmpty)
             if available {
-                if needsProjection {
+                if runProjection {
                     var devices = records
                     if localMode {
                         var local = scan ?? ["deviceId": id]
@@ -360,12 +419,16 @@ final class Runtime {
                     next.accounts = settings["limitsEnabled"] as? Bool == false ? [] :
                         try Bridge.accounts(devices, local: id, verified: verified, previous: current.accounts,
                                             settings: settings, now: now)
+                    accumulateUsage(&next.accounts, now: now)
+                    next.providers = Bridge.providerDetails(devices, accounts: next.accounts,
+                                                            perClientHistory: cachedPerClientHistory, now: now)
                     deadline = expiry(devices, accounts: next.accounts, now: now)
                 }
                 next.updated = now
             }
             let unchanged = next.status == current.status && next.periods == current.periods &&
-                next.accounts == current.accounts
+                next.accounts == current.accounts && next.history == current.history &&
+                next.providers == current.providers
             if inspection || once || manualRefresh || !unchanged || current.updated <= 0 || now < current.updated || now - current.updated >= 600 {
                 if inspection { try Storage.prepare() }
                 let data = try JSONEncoder().encode(next)

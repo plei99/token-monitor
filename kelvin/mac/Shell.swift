@@ -10,8 +10,11 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     private let panel: MenuPanel
     private let widgetView: AnyView
     private let popoutView: AnyView
+    private let sideHistoryView: AnyView
     private var desktop: DesktopPanel?
     private var popout: PopoutWindow?
+    private var sidePanel: SideHistoryPanel?
+    private var sideAnchorSource: HoverAnchorSource = .popover
     private let refresh: () -> Void
     private var item: NSStatusItem?
     private var lastStatusContent: MenuBarContent?
@@ -26,17 +29,24 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     var onPanelVisibilityChanged: ((Bool) -> Void)?
     var onDesktopVisibilityChanged: ((Bool) -> Void)?
     var onPopoutVisibilityChanged: ((Bool) -> Void)?
+    var onSideHistoryDismissed: (() -> Void)?
+    var onSelectView: ((MainView) -> Void)?
     var currentMenuBarMode: (() -> MenuBarMode)?
     var onSelectMenuBarMode: ((MenuBarMode) -> Void)?
+    var currentMenuBarProviders: (() -> [String])?
+    var availableMenuBarProviders: (() -> [String])?
+    var onToggleMenuBarProvider: ((String) -> Void)?
+    var onClearMenuBarProviders: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onLoginStatusChanged: (() -> Void)?
 
     private var desktopVisible: Bool { desktop?.isVisible == true }
 
-    init(panel: AnyView, widget: AnyView, popout: AnyView, refresh: @escaping () -> Void) {
+    init(panel: AnyView, widget: AnyView, popout: AnyView, sideHistory: AnyView, refresh: @escaping () -> Void) {
         self.panel = MenuPanel(view: panel, size: NSSize(width: 360, height: 590))
         self.widgetView = widget
         self.popoutView = popout
+        self.sideHistoryView = sideHistory
         self.refresh = refresh
         super.init()
         self.panel.title = "Token Monitor"
@@ -46,6 +56,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         self.panel.refresh = refresh
         self.panel.onOpenSettings = { [weak self] in self?.openSettings() }
         self.panel.onDismiss = { [weak self] in self?.dismiss() }
+        self.panel.onSelectView = { [weak self] view in self?.onSelectView?(view) }
         self.panel.alphaValue = 0
         self.panel.ignoresMouseEvents = true
         self.panel.allowKey = false
@@ -186,6 +197,10 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         panelVisible = false
         visibilityGeneration &+= 1
         item?.button?.highlight(false)
+        if sideAnchorSource == .popover {
+            hideSideHistory()
+            onSideHistoryDismissed?()
+        }
         panel.allowKey = false
         panel.orderOut(nil)
         onPanelVisibilityChanged?(false)
@@ -204,8 +219,89 @@ final class KelvinShell: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === popout {
+            if sideAnchorSource == .popout {
+                hideSideHistory()
+                onSideHistoryDismissed?()
+            }
             onPopoutVisibilityChanged?(false)
         }
+    }
+
+    func windowWillMiniaturize(_ notification: Notification) {
+        if (notification.object as? NSWindow) === popout, sideAnchorSource == .popout {
+            hideSideHistory()
+            onSideHistoryDismissed?()
+        }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        if (notification.object as? NSWindow) === popout,
+           sideAnchorSource == .popout,
+           sidePanel?.isVisible == true {
+            positionSideHistory(for: .popout)
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        if (notification.object as? NSWindow) === popout,
+           sideAnchorSource == .popout,
+           sidePanel?.isVisible == true {
+            positionSideHistory(for: .popout)
+        }
+    }
+
+    private func ensureSidePanel() -> SideHistoryPanel {
+        if let sidePanel { return sidePanel }
+        let panel = SideHistoryPanel(view: sideHistoryView, size: NSSize(width: 320, height: 430))
+        panel.title = "Quota History"
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        sidePanel = panel
+        return panel
+    }
+
+    private func anchorWindow(for source: HoverAnchorSource) -> NSWindow? {
+        switch source {
+        case .popover: return panelVisible ? panel : nil
+        case .popout: return (popout?.isVisible == true) ? popout : nil
+        }
+    }
+
+    func showSideHistory(for source: HoverAnchorSource) {
+        guard anchorWindow(for: source) != nil else {
+            hideSideHistory()
+            return
+        }
+        sideAnchorSource = source
+        let side = ensureSidePanel()
+        positionSideHistory(for: source)
+        if !side.isVisible {
+            side.orderFrontRegardless()
+            CATransaction.flush()
+        }
+    }
+
+    func hideSideHistory() {
+        guard let sidePanel, sidePanel.isVisible else { return }
+        sidePanel.orderOut(nil)
+    }
+
+    private func positionSideHistory(for source: HoverAnchorSource) {
+        guard let side = sidePanel,
+              let anchor = anchorWindow(for: source),
+              let screen = anchor.screen ?? item?.button?.window?.screen ?? NSScreen.main else { return }
+        let anchorFrame = anchor.frame
+        let visible = screen.visibleFrame
+        let sideWidth = side.frame.width
+        let sideHeight = side.frame.height
+        let x: CGFloat
+        if anchorFrame.maxX + 8 + sideWidth <= visible.maxX {
+            x = anchorFrame.maxX + 8
+        } else {
+            x = anchorFrame.minX - sideWidth - 8
+        }
+        let y = anchorFrame.maxY - sideHeight - 36
+        side.position(x: x, y: y, on: screen)
     }
 
     private func ensurePopout() -> PopoutWindow {
@@ -216,6 +312,9 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         window.refresh = refresh
         window.onOpenSettings = { [weak self] in
             self?.onOpenSettings?()
+        }
+        window.onSelectView = { [weak self] view in
+            self?.onSelectView?(view)
         }
         popout = window
         return window
@@ -278,6 +377,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     @objc private func displaysChanged() {
         if panelVisible { positionPanel() }
         if desktopVisible { constrainDesktop() }
+        if sidePanel?.isVisible == true { positionSideHistory(for: sideAnchorSource) }
     }
 
     func setDesktopVisible(_ show: Bool) {
@@ -311,6 +411,15 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         onSelectMenuBarMode?(mode)
     }
 
+    @objc private func clearMenuBarProviders() {
+        onClearMenuBarProviders?()
+    }
+
+    @objc private func toggleMenuBarProvider(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        onToggleMenuBarProvider?(name)
+    }
+
     private func showOptions() {
         dismiss()
         let menu = NSMenu()
@@ -338,6 +447,28 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         }
         barItem.submenu = barSubmenu
         menu.addItem(barItem)
+
+        let provItem = NSMenuItem(title: "Menu Bar Limits Provider", action: nil, keyEquivalent: "")
+        let provSubmenu = NSMenu()
+        let selectedProviders = currentMenuBarProviders?() ?? []
+        let autoEntry = provSubmenu.addItem(withTitle: "Auto (All Providers)", action: #selector(clearMenuBarProviders), keyEquivalent: "")
+        autoEntry.target = self
+        autoEntry.state = selectedProviders.isEmpty ? .on : .off
+        var providers = availableMenuBarProviders?() ?? []
+        for selected in selectedProviders where !providers.contains(where: { $0.lowercased() == selected.lowercased() }) {
+            providers.append(selected)
+        }
+        if !providers.isEmpty {
+            provSubmenu.addItem(.separator())
+            for name in providers {
+                let entry = provSubmenu.addItem(withTitle: name, action: #selector(toggleMenuBarProvider(_:)), keyEquivalent: "")
+                entry.target = self
+                entry.representedObject = name
+                entry.state = selectedProviders.contains(where: { $0.lowercased() == name.lowercased() }) ? .on : .off
+            }
+        }
+        provItem.submenu = provSubmenu
+        menu.addItem(provItem)
 
         add("Desktop Widget", #selector(toggleDesktop), enabled: desktopVisible)
         let state = SMAppService.mainApp.status
@@ -398,10 +529,16 @@ private final class MenuPanel: HostedPanel {
     var refresh: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onDismiss: (() -> Void)?
+    var onSelectView: ((MainView) -> Void)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
-            switch event.charactersIgnoringModifiers {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           let chars = event.charactersIgnoringModifiers {
+            if let view = MainView.fromShortcut(chars) {
+                onSelectView?(view)
+                return true
+            }
+            switch chars {
             case "r": refresh?()
             case ",": onOpenSettings?()
             case "w": onDismiss?()
@@ -414,6 +551,16 @@ private final class MenuPanel: HostedPanel {
     }
 
     override func cancelOperation(_ sender: Any?) { onDismiss?() }
+}
+
+private final class SideHistoryPanel: HostedPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    override init(view: AnyView, size: NSSize) {
+        super.init(view: view, size: size)
+        acceptsMouseMovedEvents = true
+    }
 }
 
 private final class DesktopPanel: HostedPanel {
@@ -436,6 +583,7 @@ private final class DesktopPanel: HostedPanel {
 private final class PopoutWindow: NSWindow {
     var refresh: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onSelectView: ((MainView) -> Void)?
 
     init(view: AnyView, size: NSSize) {
         super.init(
@@ -449,6 +597,7 @@ private final class PopoutWindow: NSWindow {
         titleVisibility = .hidden
         isMovableByWindowBackground = true
         hasShadow = true
+        acceptsMouseMovedEvents = true
         minSize = NSSize(width: 340, height: 480)
         let host = NSHostingView(rootView: view)
         host.sizingOptions = []
@@ -456,8 +605,13 @@ private final class PopoutWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
-            switch event.charactersIgnoringModifiers {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           let chars = event.charactersIgnoringModifiers {
+            if let view = MainView.fromShortcut(chars) {
+                onSelectView?(view)
+                return true
+            }
+            switch chars {
             case "r": refresh?()
             case ",": onOpenSettings?()
             case "w": performClose(nil)

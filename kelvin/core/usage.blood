@@ -13,6 +13,7 @@ priv struct UsagePeriod {
     cost: f64 = 0.0
     tools: Vec<UsageRow> = []
     devices: Vec<UsageRow> = []
+    models: Vec<UsageRow> = []
 }
 
 priv fn usage_tool(id: str) -> str {
@@ -79,6 +80,22 @@ priv fn usage_add(mut rows: Vec<UsageRow>, name: str, tokens: u64, cost: f64) ->
     true
 }
 
+priv fn usage_breakdown(mut rows: Vec<UsageRow>, counts: std.json.Cursor, costs: Option<std.json.Cursor>, tools: bool) -> bool fails { std.json.Bad } {
+    let cursor = counts
+    loop {
+        let .Some(field) = cursor.next_field()? else { break }
+        let id = field.key_str()?
+        let count = field.value.as_u64()?
+        let price = match costs {
+            .Some(prices) => prices.f64_or(id, 0.0)?,
+            .None => 0.0,
+        }
+        let label = if tools { usage_tool(id) } else { id.clone() }
+        if !usage_add(mut rows, label, count, price) { return false }
+    }
+    true
+}
+
 priv fn usage_accumulate(mut period: UsagePeriod, name: str, snapshot: std.json.Cursor) -> bool fails { std.json.Bad } {
     let tokens = snapshot.field("totalTokens")?.as_u64()?
     let cost = snapshot.f64_or("costUsd", 0.0)?
@@ -86,19 +103,11 @@ priv fn usage_accumulate(mut period: UsagePeriod, name: str, snapshot: std.json.
     period.tokens += tokens
     period.cost += cost
     if !usage_valid(period.tokens, period.cost) { return false }
-    let costs = snapshot.opt_field("clientCosts")?
     if snapshot.opt_field("clients")? is .Some(clients) {
-        let cursor = clients
-        loop {
-            let .Some(field) = cursor.next_field()? else { break }
-            let id = field.key_str()?
-            let count = field.value.as_u64()?
-            let price = match costs {
-                .Some(prices) => prices.f64_or(id, 0.0)?,
-                .None => 0.0,
-            }
-            if !usage_add(mut period.tools, usage_tool(id), count, price) { return false }
-        }
+        if !usage_breakdown(mut period.tools, clients, snapshot.opt_field("clientCosts")?, true)? { return false }
+    }
+    if snapshot.opt_field("models")? is .Some(models) {
+        if !usage_breakdown(mut period.models, models, snapshot.opt_field("modelCosts")?, false)? { return false }
     }
     true
 }
@@ -143,6 +152,8 @@ priv fn usage_project(input: [u8], now: std.time.Timestamp) -> str fails { std.j
     for p in mut periods {
         usage_sort(mut p.tools)
         usage_sort(mut p.devices)
+        usage_sort(mut p.models)
+        if p.models.len() > 30 { p.models = p.models.slice(0, 30) }
     }
     std.json.encode(periods)
 }
@@ -154,4 +165,29 @@ pub fn kelvin_periods(input: [u8], mut out: [u8]) -> u64 {
     if json.len() > out.len() { return 0 }
     for i in 0..json.len() { out[i] = json.byte(i) }
     json.len()
+}
+
+test "rank models after summing all devices and retain the top thirty" {
+    let models: Map<str, u64> = Map.new()
+    for i in 1..32 { models.insert("model-$i", i) }
+    let counts = std.json.encode(models)
+    let input = """
+        [
+            {"deviceId":"a","today":{"totalTokens":496,"models":$counts,"modelCosts":{"model-1":0.25}},
+             "month":{"totalTokens":496},"allTime":{"totalTokens":496}},
+            {"deviceId":"b","today":{"totalTokens":61,"models":{"model-1":30,"codex":31},"modelCosts":{"model-1":0.5}},
+             "month":{"totalTokens":61},"allTime":{"totalTokens":61}}
+        ]
+        """
+    let now = std.time.parse_rfc3339("2026-12-26T12:00:00Z")?
+    let periods: Vec<UsagePeriod> = std.json.decode(usage_project(input, now)?)?
+    let rows = periods[0].models
+    assert rows.len() == 30
+    assert rows[0].name == "codex"
+    assert rows[0].cost == 0.0
+    assert rows[1].name == "model-1"
+    assert rows[1].tokens == 31
+    assert rows[1].cost == 0.75
+    assert rows[29].tokens == 4
+    assert periods[1].models.is_empty()
 }

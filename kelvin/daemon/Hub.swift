@@ -72,12 +72,22 @@ final class Hub {
         let url = base.appendingPathComponent("api/devices").appending(queryItems: [
             URLQueryItem(name: "sessions", value: "0")
         ])
+        guard let (payload, digest) = try changed(DeviceList.self, at: url, previousHash: previousHash)
+        else { return .unchanged }
+        return .changed(payload.devices.map(\.record), digest)
+    }
+
+    func historyPayloadIfChanged(previousHash: Data?) throws -> (HistoryPayload, Data)? {
+        try changed(HistoryPayload.self, at: base.appendingPathComponent("api/history"), previousHash: previousHash)
+    }
+
+    private func changed<T: Decodable>(_ type: T.Type, at url: URL, previousHash: Data?) throws -> (T, Data)? {
         let response = try request(URLRequest(url: url))
         let digest = Data(SHA256.hash(data: response))
-        if digest == previousHash { return .unchanged }
-        guard let payload = try? JSONDecoder().decode(DeviceList.self, from: response)
+        if digest == previousHash { return nil }
+        guard let payload = try? JSONDecoder().decode(type, from: response)
         else { throw Failure.invalidResponse }
-        return .changed(payload.devices.map(\.record), digest)
+        return (payload, digest)
     }
 
     func post(_ payload: [String: Any]) throws {
@@ -108,6 +118,103 @@ final class Hub {
     }
 }
 
+// Decode summary trends plus lightweight per-client daily totals (last 30 days).
+struct HistoryPayload: Decodable {
+    let activeDays: Int
+    let daily: [Row]
+    let monthly: [Row]
+    let perClientDaily: [String: [Row]]
+
+    private enum Field: String, CodingKey { case daily, dailyTotals, monthly }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Field.self)
+        let days = try fields.decodeIfPresent([Row].self, forKey: .dailyTotals) ?? []
+        let months = try fields.decodeIfPresent([Row].self, forKey: .monthly) ?? []
+        let dayKey = #/[0-9]{4}-[0-9]{2}-[0-9]{2}/#
+        let monthKey = #/[0-9]{4}-[0-9]{2}/#
+        let validDays = days.filter { $0.day.wholeMatch(of: dayKey) != nil }
+        let validMonths = months.filter { $0.day.wholeMatch(of: monthKey) != nil }
+        activeDays = validDays.reduce(0) { $0 + ($1.tokens > 0 ? 1 : 0) }
+        daily = Array(validDays.sorted { $0.day < $1.day }.suffix(30))
+        monthly = Array(validMonths.sorted { $0.day < $1.day }.suffix(12))
+
+        let detailed = (try? fields.decodeIfPresent([DetailedDay].self, forKey: .daily)) ?? []
+        let validDetailed = detailed.filter { $0.date.wholeMatch(of: dayKey) != nil }
+            .sorted { $0.date < $1.date }
+            .suffix(30)
+        var byClient = [String: [Row]]()
+        for entry in validDetailed {
+            for (rawKey, stats) in entry.perClient {
+                let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !key.isEmpty, stats.tokens >= 0, stats.cost >= 0 else { continue }
+                byClient[key, default: []].append(Row(day: entry.date, tokens: stats.tokens, cost: stats.cost))
+            }
+        }
+        perClientDaily = byClient
+    }
+
+    private struct DetailedDay: Decodable {
+        let date: String
+        let perClient: [String: ClientStats]
+
+        private enum Field: String, CodingKey { case date, perClient }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Field.self)
+            date = try fields.decodeIfPresent(String.self, forKey: .date) ?? ""
+            perClient = try fields.decodeIfPresent([String: ClientStats].self, forKey: .perClient) ?? [:]
+        }
+    }
+
+    private struct ClientStats: Decodable {
+        let tokens: Int64
+        let cost: Double
+
+        private enum Field: String, CodingKey { case tokens, cost }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Field.self)
+            cost = try fields.decodeIfPresent(Double.self, forKey: .cost) ?? 0
+            if let count = try? fields.decode(Int64.self, forKey: .tokens) {
+                tokens = count
+            } else {
+                let count = try fields.decodeIfPresent(Double.self, forKey: .tokens) ?? 0
+                tokens = Int64(count.rounded(.towardZero))
+            }
+        }
+    }
+
+    struct Row: Decodable {
+        let day: String
+        let tokens: Int64
+        let cost: Double
+
+        private enum Field: String, CodingKey { case date, month, tokens, cost }
+
+        init(day: String, tokens: Int64, cost: Double) {
+            self.day = day
+            self.tokens = tokens
+            self.cost = cost
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Field.self)
+            day = try fields.decodeIfPresent(String.self, forKey: .date)
+                ?? fields.decodeIfPresent(String.self, forKey: .month) ?? ""
+            cost = try fields.decodeIfPresent(Double.self, forKey: .cost) ?? 0
+            if let count = try? fields.decode(Int64.self, forKey: .tokens) {
+                tokens = count
+            } else {
+                let count = try fields.decodeIfPresent(Double.self, forKey: .tokens) ?? 0
+                guard let whole = Int64(exactly: count.rounded(.towardZero)) else { throw Hub.Failure.invalidResponse }
+                tokens = whole
+            }
+            guard tokens >= 0, cost >= 0 else { throw Hub.Failure.invalidResponse }
+        }
+    }
+}
+
 // Only materialize fields used by the projections and the upload guard. Limits
 // must round-trip intact, including provider fields this build doesn't know.
 private struct DeviceList: Decodable {
@@ -117,6 +224,9 @@ private struct DeviceList: Decodable {
         private enum Field: String, CodingKey {
             case deviceId, updatedAt, receivedAt, periodWindows, limits, trackedClients
             case periods, today, month, allTime, totalTokens, costUsd, clients, clientCosts
+            case models, modelCosts
+            case clientCacheReads, clientCacheWrites, clientOutputs, clientUnclassifiedTokens
+            case clientModels, clientModelCosts
         }
 
         let record: [String: Any]
@@ -138,6 +248,14 @@ private struct DeviceList: Decodable {
                 for key in [Field.totalTokens, .costUsd, .clients, .clientCosts] where period.contains(key) {
                     values[key.rawValue] = try period.decode(JSONValue.self, forKey: key).value
                 }
+                values["models"] = try period.decodeIfPresent([String: Int64].self, forKey: .models)
+                values["modelCosts"] = try period.decodeIfPresent([String: Double].self, forKey: .modelCosts)
+                values["clientCacheReads"] = try? period.decodeIfPresent([String: Int64].self, forKey: .clientCacheReads)
+                values["clientCacheWrites"] = try? period.decodeIfPresent([String: Int64].self, forKey: .clientCacheWrites)
+                values["clientOutputs"] = try? period.decodeIfPresent([String: Int64].self, forKey: .clientOutputs)
+                values["clientUnclassifiedTokens"] = try? period.decodeIfPresent([String: Int64].self, forKey: .clientUnclassifiedTokens)
+                values["clientModels"] = try? period.decodeIfPresent([String: [String: Int64]].self, forKey: .clientModels)
+                values["clientModelCosts"] = try? period.decodeIfPresent([String: [String: Double]].self, forKey: .clientModelCosts)
                 periods[name.rawValue] = values
             }
             if nested { row["periods"] = periods }

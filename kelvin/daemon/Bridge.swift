@@ -2,6 +2,26 @@ import Foundation
 
 typealias Record = [String: Any]
 
+enum HubHistoryResult {
+    case unchanged
+    case changed(TrendHistory, [String: [DailyUsagePoint]], Data)
+}
+
+// Keep the Hub transport independent of the app's snapshot types.
+extension Hub {
+    func historyIfChanged(previousHash: Data?) throws -> HubHistoryResult {
+        guard let (payload, digest) = try historyPayloadIfChanged(previousHash: previousHash)
+        else { return .unchanged }
+        func point(_ row: HistoryPayload.Row) -> DailyUsagePoint {
+            DailyUsagePoint(day: row.day, tokens: row.tokens, cost: row.cost)
+        }
+        let history = TrendHistory(activeDays: payload.activeDays, daily: payload.daily.map(point),
+                                   monthly: payload.monthly.map(point))
+        let perClient = payload.perClientDaily.mapValues { $0.map(point) }
+        return .changed(history, perClient, digest)
+    }
+}
+
 enum Storage {
 #if KELVIN_TEST
     static let support = URL(fileURLWithPath: ProcessInfo.processInfo.environment["KELVIN_TEST_HOME"]!)
@@ -89,7 +109,7 @@ enum Bridge {
             return result
         }
         let source = record["periods"] as? Record ?? record
-        let fields = forPolicy ? ["clients"] : ["totalTokens", "costUsd", "clients", "clientCosts"]
+        let fields = forPolicy ? ["clients"] : ["totalTokens", "costUsd", "clients", "clientCosts", "models", "modelCosts"]
         for name in ["today", "month", "allTime"] {
             if let period = source[name] as? Record {
                 var values = Record()
@@ -153,5 +173,211 @@ enum Bridge {
         }
         let history = try JSONSerialization.jsonObject(with: JSONEncoder().encode(previous))
         return try project(["providers":rows, "previous":history, "now":now] as Record, using: kelvin_accounts)
+    }
+
+    private static func providerDisplayName(_ id: String) -> String {
+        switch id {
+        case "claude": return "Claude"
+        case "codex": return "Codex"
+        case "opencode": return "OpenCode"
+        case "hermes": return "Hermes"
+        case "antigravity": return "Antigravity"
+        case "kimi": return "Kimi"
+        case "copilot": return "GitHub Copilot"
+        case "pi": return "Pi"
+        case "zcode": return "ZCode"
+        case "dsh": return "DeepSeek Harness"
+        case "openrouter": return "OpenRouter"
+        case "gemini": return "Gemini"
+        case "mimo": return "MiMo"
+        default: return id
+        }
+    }
+
+    private static func deviceDisplayName(_ id: String) -> String {
+        if id == "tikz-bench-runs" { return "tikz-bench runs" }
+        if id == "tikz-bench-judging" { return "tikz-bench judging" }
+        if id.hasSuffix("macbook-pro") { return "MacBook Pro" }
+        if id.hasSuffix("mac-mini") { return "Mac mini" }
+        return id
+    }
+
+    private static func int64Value(_ raw: Any?) -> Int64 {
+        if let v = raw as? Int64 { return max(0, v) }
+        if let v = raw as? Int { return max(0, Int64(v)) }
+        if let n = raw as? NSNumber { return max(0, n.int64Value) }
+        return 0
+    }
+
+    private static func doubleValue(_ raw: Any?) -> Double {
+        if let v = raw as? Double, v.isFinite { return max(0, v) }
+        if let n = raw as? NSNumber {
+            let d = n.doubleValue
+            return d.isFinite ? max(0, d) : 0
+        }
+        return 0
+    }
+
+    private static func periodExpired(_ device: Record, key: String, now: Int64) -> Bool {
+        if key == "allTime" { return false }
+        if let windows = device["periodWindows"] as? Record,
+           let window = windows[key] as? Record,
+           let endsAt = window["endsAt"] as? String, !endsAt.isEmpty {
+            let until = seconds(endsAt)
+            return until <= 0 || now >= until
+        }
+        let stamp = (device["updatedAt"] as? String) ?? (device["receivedAt"] as? String) ?? ""
+        if stamp.isEmpty { return false }
+        let ts = seconds(stamp)
+        guard ts > 0 else { return true }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let d1 = utc.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: Double(ts)))
+        let d2 = utc.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: Double(now)))
+        return d1.year != d2.year || d1.month != d2.month || (key == "today" && d1.day != d2.day)
+    }
+
+    static func providerDetails(_ records: [Record], accounts: [Account],
+                                perClientHistory: [String: [DailyUsagePoint]], now: Int64) -> [ProviderDetail] {
+        struct PeriodAcc {
+            var tokens: Int64 = 0
+            var cost: Double = 0
+            var cacheRead: Int64 = 0
+            var cacheWrite: Int64 = 0
+            var output: Int64 = 0
+            var unclassified: Int64 = 0
+            var devices: [String: (Int64, Double)] = [:]
+            var models: [String: (Int64, Double)] = [:]
+        }
+
+        let periodKeys = ["today", "month", "allTime"]
+        var accumulators: [String: [PeriodAcc]] = [:]
+        var seenDeviceIds = Set<String>()
+        var seenLabels = Set<String>()
+
+        for device in records {
+            guard let id = device["deviceId"] as? String, !id.isEmpty,
+                  seenDeviceIds.insert(id).inserted else { continue }
+            let baseLabel = deviceDisplayName(id)
+            var label = baseLabel
+            var ordinal = 1
+            while !seenLabels.insert(label).inserted {
+                ordinal += 1
+                label = "\(baseLabel) \(ordinal)"
+            }
+            let stats = (device["periods"] as? Record) ?? device
+            for (pIndex, key) in periodKeys.enumerated() {
+                guard !periodExpired(device, key: key, now: now),
+                      let period = stats[key] as? Record,
+                      let clients = period["clients"] as? Record else { continue }
+                let clientCosts = period["clientCosts"] as? Record ?? [:]
+                let cacheReads = period["clientCacheReads"] as? Record ?? [:]
+                let cacheWrites = period["clientCacheWrites"] as? Record ?? [:]
+                let outputs = period["clientOutputs"] as? Record ?? [:]
+                let unclassified = period["clientUnclassifiedTokens"] as? Record ?? [:]
+                let clientModels = period["clientModels"] as? Record ?? [:]
+                let clientModelCosts = period["clientModelCosts"] as? Record ?? [:]
+
+                for (rawClient, rawTokens) in clients {
+                    let clientKey = rawClient.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard !clientKey.isEmpty else { continue }
+                    let tok = int64Value(rawTokens)
+                    let cst = doubleValue(clientCosts[rawClient])
+                    guard tok > 0 || cst > 0 else { continue }
+                    var list = accumulators[clientKey] ?? [PeriodAcc(), PeriodAcc(), PeriodAcc()]
+                    var acc = list[pIndex]
+                    acc.tokens += tok
+                    acc.cost += cst
+                    acc.cacheRead += int64Value(cacheReads[rawClient])
+                    acc.cacheWrite += int64Value(cacheWrites[rawClient])
+                    acc.output += int64Value(outputs[rawClient])
+                    acc.unclassified += int64Value(unclassified[rawClient])
+                    let prevDev = acc.devices[label] ?? (0, 0)
+                    acc.devices[label] = (prevDev.0 + tok, prevDev.1 + cst)
+
+                    if let mMap = clientModels[rawClient] as? Record {
+                        let mCostMap = clientModelCosts[rawClient] as? Record ?? [:]
+                        for (modelName, rawMTok) in mMap {
+                            let mTok = int64Value(rawMTok)
+                            let mCost = doubleValue(mCostMap[modelName])
+                            guard mTok > 0 || mCost > 0 else { continue }
+                            let prevMod = acc.models[modelName] ?? (0, 0)
+                            acc.models[modelName] = (prevMod.0 + mTok, prevMod.1 + mCost)
+                        }
+                    }
+                    list[pIndex] = acc
+                    accumulators[clientKey] = list
+                }
+            }
+        }
+
+        // Also ensure every provider that has an active account appears even if 0 usage yet.
+        var accountKeys = Set<String>()
+        for account in accounts {
+            let prefix = account.id.split(separator: ":").first.map { String($0).lowercased() } ?? account.name.lowercased()
+            guard !prefix.isEmpty else { continue }
+            accountKeys.insert(prefix)
+            if accumulators[prefix] == nil {
+                accumulators[prefix] = [PeriodAcc(), PeriodAcc(), PeriodAcc()]
+            }
+        }
+
+        func sortedRows(_ map: [String: (Int64, Double)], limit: Int? = nil) -> [UsageRow] {
+            var rows: [UsageRow] = []
+            rows.reserveCapacity(map.count)
+            for (name, stats) in map {
+                rows.append(UsageRow(name: name, tokens: stats.0, cost: stats.1))
+            }
+            rows.sort { a, b in
+                a.tokens == b.tokens ? a.name < b.name : a.tokens > b.tokens
+            }
+            if let limit, rows.count > limit { return Array(rows.prefix(limit)) }
+            return rows
+        }
+
+        var details: [ProviderDetail] = []
+        for (key, list) in accumulators {
+            let builtPeriods = list.map { acc -> ProviderPeriod in
+                let accounted = acc.cacheRead + acc.cacheWrite + acc.output + acc.unclassified
+                let input = acc.tokens > accounted ? acc.tokens - accounted : 0
+                return ProviderPeriod(
+                    tokens: acc.tokens,
+                    cost: acc.cost,
+                    inputTokens: input,
+                    outputTokens: acc.output,
+                    cacheReadTokens: acc.cacheRead,
+                    cacheWriteTokens: acc.cacheWrite,
+                    devices: sortedRows(acc.devices),
+                    models: sortedRows(acc.models, limit: 20)
+                )
+            }
+            let daily = perClientHistory[key] ?? []
+            let last30Tokens: Int64
+            let last30Cost: Double
+            if !daily.isEmpty {
+                last30Tokens = daily.reduce(0) { $0 + $1.tokens }
+                last30Cost = daily.reduce(0) { $0 + $1.cost }
+            } else {
+                last30Tokens = builtPeriods[1].tokens
+                last30Cost = builtPeriods[1].cost
+            }
+            details.append(ProviderDetail(
+                key: key,
+                name: providerDisplayName(key),
+                periods: builtPeriods,
+                last30DaysTokens: last30Tokens,
+                last30DaysCost: last30Cost,
+                daily: daily
+            ))
+        }
+
+        return details.sorted { a, b in
+            let aHasAcc = accountKeys.contains(a.key)
+            let bHasAcc = accountKeys.contains(b.key)
+            if aHasAcc != bHasAcc { return aHasAcc }
+            if a.periods[1].tokens != b.periods[1].tokens { return a.periods[1].tokens > b.periods[1].tokens }
+            if a.periods[2].tokens != b.periods[2].tokens { return a.periods[2].tokens > b.periods[2].tokens }
+            return a.name < b.name
+        }
     }
 }
