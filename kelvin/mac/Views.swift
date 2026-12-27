@@ -54,9 +54,11 @@ enum MainView: String, CaseIterable, Identifiable {
 final class NavigationState: ObservableObject {
     private static let defaultsKey = "mainView"
     private static let providerDefaultsKey = "selectedProvider"
+    private static let periodDefaultsKey = "selectedPeriodIndex"
 
     @Published var view: MainView
     @Published var selectedProvider: String
+    @Published var periodIndex: Int
 
     init() {
         if let saved = UserDefaults.standard.string(forKey: Self.defaultsKey),
@@ -66,12 +68,25 @@ final class NavigationState: ObservableObject {
             self.view = .limits
         }
         self.selectedProvider = UserDefaults.standard.string(forKey: Self.providerDefaultsKey) ?? ""
+        let savedPeriod = UserDefaults.standard.object(forKey: Self.periodDefaultsKey) as? Int ?? 0
+        self.periodIndex = min(3, max(0, savedPeriod))
     }
 
     func select(_ next: MainView) {
         guard view != next else { return }
         view = next
         UserDefaults.standard.set(next.rawValue, forKey: Self.defaultsKey)
+    }
+
+    func selectPeriod(_ index: Int) {
+        let clamped = min(3, max(0, index))
+        guard periodIndex != clamped else { return }
+        periodIndex = clamped
+        UserDefaults.standard.set(clamped, forKey: Self.periodDefaultsKey)
+    }
+
+    func stepPeriod(_ delta: Int) {
+        selectPeriod((periodIndex + delta + 4) % 4)
     }
 
     func selectProvider(_ keyOrName: String) {
@@ -231,15 +246,37 @@ final class HoverPopoutState: ObservableObject {
 private struct Palette: Equatable {
     let scheme: ColorScheme
     var dark: Bool { scheme == .dark }
-    var radius: CGFloat { dark ? 14 : 0 }
+    var radius: CGFloat { 14 }
+    var cardRadius: CGFloat { 10 }
+    var controlRadius: CGFloat { 7 }
     var text: Color { dark ? Color(rgb: 0xe7ecf4) : Color(rgb: 0x0e1826) }
     var muted: Color { dark ? Color(rgb: 0xa4b6ce) : Color(rgb: 0x50627b) }
     var blue: Color { dark ? Color(rgb: 0x86b0ff) : Color(rgb: 0x0655e6) }
     var amber: Color { dark ? Color(rgb: 0xfbc959) : Color(rgb: 0x974400) }
     var teal: Color { dark ? Color(rgb: 0x72dfba) : Color(rgb: 0x007358) }
     var background: LinearGradient {
-        let colors = dark ? [Color(rgb: 0x131f2e), Color(rgb: 0x0b121b)] : [Color(rgb: 0xf9fbfe)]
+        let colors = dark
+            ? [Color(rgb: 0x131f2e).opacity(0.84), Color(rgb: 0x0b121b).opacity(0.88)]
+            : [Color(rgb: 0xf9fbfe).opacity(0.80), Color(rgb: 0xf2f6fc).opacity(0.84)]
         return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+    var cardFill: Color {
+        dark ? Color.white.opacity(0.055) : Color.white.opacity(0.76)
+    }
+    var cardStroke: Color {
+        dark ? Color.white.opacity(0.09) : Color.black.opacity(0.065)
+    }
+    var hairline: Color {
+        dark ? Color.white.opacity(0.10) : Color.black.opacity(0.08)
+    }
+    var hoverFill: Color {
+        dark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)
+    }
+    var windowBorder: Color {
+        dark ? Color.white.opacity(0.13) : Color.black.opacity(0.09)
+    }
+    var innerHighlight: Color {
+        dark ? Color.white.opacity(0.08) : Color.white.opacity(0.75)
     }
 
     func category(_ name: String) -> Color {
@@ -422,16 +459,16 @@ private struct Meter: View {
         let paceColor = scheme == .dark ? Color(rgb: 0xfbc959) : Color(rgb: 0x974400)
         let backing = scheme == .dark ? Color(rgb: 0x0b121b) : Color(rgb: 0xf9fbfe)
         ZStack {
-            Rectangle()
-                .fill(color.opacity(0.15))
+            Capsule()
+                .fill(color.opacity(scheme == .dark ? 0.18 : 0.14))
                 .overlay(alignment: .leading) {
                     if clamped > 0 {
-                        Rectangle()
+                        Capsule()
                             .fill(color)
                             .scaleEffect(x: clamped, y: 1, anchor: .leading)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: scheme == .dark ? 2.5 : 0))
+                .clipShape(Capsule())
             if let pace, pace.isFinite, pace > 0, pace < 1 {
                 PaceTick(fraction: pace)
                     .stroke(backing, lineWidth: 1.5)
@@ -439,7 +476,7 @@ private struct Meter: View {
                     .fill(paceColor)
             }
         }
-        .frame(height: 5)
+        .frame(height: 5.5)
         .accessibilityHidden(true)
     }
 }
@@ -503,12 +540,15 @@ struct KelvinPanel: View {
     var onPopOut: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
-    @State private var periodIndex = 0
     @State private var hoveringDot = false
     @State private var hoveringRefresh = false
     @State private var hoveringSettings = false
+    @State private var hoveringViewMenu = false
+    @State private var hoveringBack = false
+    @State private var hoveringQuit = false
 
     private var palette: Palette { Palette(scheme: scheme) }
+    private var periodIndex: Int { navigation.periodIndex }
     private var period: Period? {
         switch periodIndex {
         case 0: return snapshot.periods.indices.contains(0) ? snapshot.periods[0] : nil
@@ -518,6 +558,12 @@ struct KelvinPanel: View {
         }
     }
     private var anchorSource: HoverAnchorSource { isPopout ? .popout : .popover }
+
+    private func copyToPasteboard(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+    }
 
     var body: some View {
         let content = VStack(alignment: .leading, spacing: 0) {
@@ -532,7 +578,7 @@ struct KelvinPanel: View {
         .font(.ui())
         .buttonStyle(.plain)
         .padding(.horizontal, 16)
-        .padding(.top, isPopout ? 32 : 12)
+        .padding(.top, isPopout ? 34 : 13)
         .padding(.bottom, 10)
         .onChange(of: preferences.showingSettings) { _, showing in
             if showing { hoverState.hideImmediately() }
@@ -551,58 +597,97 @@ struct KelvinPanel: View {
             content
                 .frame(width: 360, height: 590)
                 .background(palette.background)
-                .clipShape(RoundedRectangle(cornerRadius: palette.radius))
+                .clipShape(RoundedRectangle(cornerRadius: palette.radius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: palette.radius, style: .continuous)
+                        .strokeBorder(palette.windowBorder, lineWidth: 0.75)
+                }
         }
     }
 
     private func tabs(_ labels: [String], selected: Int, choose: @escaping (Int) -> Void) -> some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             ForEach(labels.indices, id: \.self) { index in
                 let active = selected == index
                 Button {
-                    choose(index)
+                    withAnimation(.snappy(duration: 0.16, extraBounce: 0)) {
+                        choose(index)
+                    }
                 } label: {
-                    Text(labels[index]).font(.ui(12, .semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(active ? palette.blue : palette.muted)
-                        .frame(maxWidth: .infinity, minHeight: 30)
-                        .overlay(alignment: .bottom) {
-                            if active { palette.blue.frame(height: 2) }
+                    Text(labels[index])
+                        .font(.ui(11.5, active ? .semibold : .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .foregroundStyle(active ? palette.text : palette.muted)
+                        .frame(maxWidth: .infinity, minHeight: 24)
+                        .background {
+                            if active {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(palette.dark ? Color.white.opacity(0.14) : Color.white)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(
+                                                palette.dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
+                                                lineWidth: 0.5
+                                            )
+                                    }
+                                    .shadow(color: Color.black.opacity(palette.dark ? 0.22 : 0.08), radius: 1.5, y: 0.5)
+                            }
                         }
                         .contentShape(Rectangle())
                 }
                 .accessibilityAddTraits(active ? .isSelected : [])
             }
         }
+        .padding(2)
+        .background {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(palette.dark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
+        }
     }
 
     @ViewBuilder private func mainContent(now: Int64) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             brandMark
-            Spacer()
-            tabs(["Day", "7D", "Month", "Total"], selected: periodIndex) { periodIndex = $0 }
-                .frame(width: 214)
-        }
-        HStack(alignment: .firstTextBaseline) {
-            Text("Total tokens")
-            Spacer()
-            if let period {
-                Text(KelvinFormat.usd(period.cost))
+            Spacer(minLength: 4)
+            tabs(["Day", "7D", "Month", "Total"], selected: periodIndex) {
+                navigation.selectPeriod($0)
             }
+            .frame(width: 212)
         }
-        .font(.ui(13, .semibold))
-        .foregroundStyle(palette.muted)
-        .padding(.top, 14)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Total tokens")
+                Spacer()
+                if let period {
+                    Text(KelvinFormat.usd(period.cost))
+                        .monospacedDigit()
+                }
+            }
+            .font(.ui(12.5, .semibold))
+            .foregroundStyle(palette.muted)
 
-        Text(period.map { KelvinFormat.grouped($0.tokens) } ?? "—")
-            .font(.ui(36, .semibold))
-            .lineLimit(1)
-            .minimumScaleFactor(0.55)
-            .padding(.top, 1)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .bottom) {
-                palette.muted.opacity(0.18).frame(height: 1)
+            Text(period.map { KelvinFormat.grouped($0.tokens) } ?? "—")
+                .font(.ui(34, .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.top, 12)
+        .padding(.bottom, 10)
+        .overlay(alignment: .bottom) {
+            palette.hairline.frame(height: 0.75)
+        }
+        .contextMenu {
+            if let period {
+                Button("Copy Tokens") { copyToPasteboard(KelvinFormat.grouped(period.tokens)) }
+                Button("Copy Cost") { copyToPasteboard(KelvinFormat.usd(period.cost)) }
+                Button("Copy Summary") {
+                    copyToPasteboard("\(KelvinFormat.grouped(period.tokens)) tokens · \(KelvinFormat.usd(period.cost))")
+                }
             }
+        }
 
         ScrollViewReader { proxy in
             ScrollView {
@@ -614,7 +699,7 @@ struct KelvinPanel: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onChange(of: periodIndex) { _, _ in
+            .onChange(of: navigation.periodIndex) { _, _ in
                 proxy.scrollTo("top", anchor: .top)
             }
             .onChange(of: navigation.view) { _, _ in
@@ -650,7 +735,7 @@ struct KelvinPanel: View {
     }
 
     @ViewBuilder private func limitsView(now: Int64) -> some View {
-        VStack(alignment: .leading, spacing: scheme == .dark ? 12 : 6) {
+        VStack(alignment: .leading, spacing: 10) {
             if snapshot.accounts.isEmpty {
                 empty("No available limits")
             } else {
@@ -665,7 +750,7 @@ struct KelvinPanel: View {
     @ViewBuilder private func homeView(now: Int64) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             if !snapshot.accounts.isEmpty {
-                VStack(alignment: .leading, spacing: scheme == .dark ? 10 : 6) {
+                VStack(alignment: .leading, spacing: 10) {
                     sectionHeader("Limits", actionTitle: snapshot.accounts.count > 3 ? "See all" : nil) {
                         navigation.select(.limits)
                     }
@@ -765,10 +850,14 @@ struct KelvinPanel: View {
                             .foregroundStyle(palette.text)
                     }
                 }
-                .padding(scheme == .dark ? 10 : 8)
+                .padding(10)
                 .background {
-                    RoundedRectangle(cornerRadius: scheme == .dark ? 10 : 6)
-                        .fill(scheme == .dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+                    RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                        .fill(palette.cardFill)
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                        .strokeBorder(palette.cardStroke, lineWidth: 0.5)
                 }
                 .contentShape(Rectangle())
             }
@@ -845,14 +934,16 @@ struct KelvinPanel: View {
 
     private func accountSection(_ account: Account, title: String, now: Int64) -> some View {
         let isHovered = hoverState.accountID == account.id
-        let cardRadius: CGFloat = scheme == .dark ? 11 : 6
-        let fillColor: Color = {
-            if isHovered {
-                return palette.blue.opacity(scheme == .dark ? 0.14 : 0.085)
-            }
-            return scheme == .dark ? Color.white.opacity(0.042) : Color.clear
-        }()
-        let strokeColor: Color = palette.blue.opacity(scheme == .dark ? 0.28 : 0.22)
+        let cardRadius: CGFloat = palette.cardRadius
+        let fillColor: Color = isHovered
+            ? palette.blue.opacity(scheme == .dark ? 0.14 : 0.085)
+            : palette.cardFill
+        let strokeColor: Color = isHovered
+            ? palette.blue.opacity(scheme == .dark ? 0.34 : 0.28)
+            : palette.cardStroke
+        let pinnedToBar = preferences.menuBarMode.isLimitsMode
+            && preferences.menuBarProviders.count == 1
+            && preferences.isMenuBarProviderSelected(account.name)
 
         return VStack(alignment: .leading, spacing: 8) {
             Button {
@@ -860,15 +951,25 @@ struct KelvinPanel: View {
                 navigation.openProvider(account.providerKey)
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(title).font(.heading(16)).foregroundStyle(palette.text).layoutPriority(1)
-                    if !account.plan.isEmpty { Text(account.plan) }
+                    Text(title).font(.heading(15.5)).foregroundStyle(palette.text).layoutPriority(1)
+                    if !account.plan.isEmpty {
+                        Text(account.plan)
+                            .font(.ui(10.5, .semibold))
+                            .foregroundStyle(palette.muted)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background {
+                                Capsule().fill(palette.dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
+                            }
+                    }
                     Spacer(minLength: 0)
                     if account.updated > 0 {
                         Text(KelvinFormat.age(now - account.updated))
+                            .monospacedDigit()
                     }
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(isHovered ? palette.blue : palette.muted.opacity(0.6))
+                        .foregroundStyle(isHovered ? palette.blue : palette.muted.opacity(0.55))
                 }
                 .font(.ui(11)).lineLimit(1)
                 .foregroundStyle(palette.muted)
@@ -879,7 +980,7 @@ struct KelvinPanel: View {
                 HStack {
                     Text("Balance")
                     Spacer()
-                    Text(amount).font(.ui(13, .bold))
+                    Text(amount).font(.ui(13, .bold)).monospacedDigit()
                 }
                 .accessibilityElement(children: .combine)
             } else if account.windows.isEmpty {
@@ -902,12 +1003,12 @@ struct KelvinPanel: View {
                             Spacer(minLength: 0)
                             if quota.reset > now {
                                 Text("Reset \(KelvinFormat.reset(quota.reset - now))")
-                                    .font(.ui(11)).foregroundStyle(palette.muted)
+                                    .font(.ui(11)).foregroundStyle(palette.muted).monospacedDigit()
                             }
                             if quota.expired(at: now) {
                                 Text("Awaiting update").font(.ui(11)).foregroundStyle(palette.muted)
                             } else {
-                                Text(KelvinFormat.remaining(quota.left)).font(.ui(13, .bold))
+                                Text(KelvinFormat.remaining(quota.left)).font(.ui(13, .bold)).monospacedDigit()
                                     .frame(minWidth: 58, alignment: .trailing)
                             }
                         }
@@ -925,23 +1026,37 @@ struct KelvinPanel: View {
                 .help(quotaHelp(quota, pace: pace))
             }
         }
-        .padding(scheme == .dark ? 12 : 8)
+        .padding(11)
         .background {
-            RoundedRectangle(cornerRadius: cardRadius)
+            RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                 .fill(fillColor)
+                .shadow(color: Color.black.opacity(scheme == .dark ? 0 : 0.035), radius: 2, y: 0.75)
         }
         .overlay {
-            if isHovered {
-                RoundedRectangle(cornerRadius: cardRadius)
-                    .strokeBorder(strokeColor, lineWidth: 1)
-            }
+            RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                .strokeBorder(strokeColor, lineWidth: isHovered ? 1 : 0.5)
         }
-        .contentShape(RoundedRectangle(cornerRadius: cardRadius))
+        .contentShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+        .animation(.easeOut(duration: 0.12), value: isHovered)
         .onHover { inside in
             if inside {
                 hoverState.enterAccount(account, snapshot: snapshot, now: now, source: anchorSource)
             } else {
                 hoverState.leaveAccount(account.id)
+            }
+        }
+        .contextMenu {
+            Button("Open \(title) Details") {
+                hoverState.hideImmediately()
+                navigation.openProvider(account.providerKey)
+            }
+            Button(pinnedToBar ? "Restore Auto Menu Bar" : "Show \(account.name) in Menu Bar") {
+                preferences.pinSingleMenuBarProvider(account.name)
+            }
+            Divider()
+            Button("Copy Quota Summary") {
+                let summary = account.windows.map { "\($0.name): \(KelvinFormat.remaining($0.left))" }.joined(separator: " · ")
+                copyToPasteboard("\(title) — \(summary)")
             }
         }
     }
@@ -959,18 +1074,27 @@ struct KelvinPanel: View {
                 Spacer(minLength: 4)
                 Text(KelvinFormat.compact(row.tokens))
                     .font(.ui(12, .semibold))
+                    .monospacedDigit()
                 Text(KelvinFormat.usd(row.cost))
                     .font(.ui(11))
                     .foregroundStyle(palette.muted)
+                    .monospacedDigit()
                 Text(shareLabel)
                     .font(.ui(11))
                     .foregroundStyle(palette.muted)
+                    .monospacedDigit()
                     .frame(minWidth: 30, alignment: .trailing)
             }
             Meter(fraction: share, color: palette.category(row.name))
         }
         .accessibilityElement(children: .combine)
         .help("\(row.name) · \(KelvinFormat.grouped(row.tokens)) tokens · \(KelvinFormat.usd(row.cost)) (\(shareLabel))")
+        .contextMenu {
+            Button("Copy Name") { copyToPasteboard(row.name) }
+            Button("Copy Usage") {
+                copyToPasteboard("\(row.name): \(KelvinFormat.grouped(row.tokens)) tokens · \(KelvinFormat.usd(row.cost)) (\(shareLabel))")
+            }
+        }
     }
 
     private func quotaHelp(_ quota: Quota, pace: Double?) -> String {
@@ -982,7 +1106,15 @@ struct KelvinPanel: View {
     }
 
     private func footer(now: Int64) -> some View {
-        HStack(spacing: 8) {
+        let statusColor: Color = {
+            switch snapshot.status {
+            case "Synced", "Local": return palette.teal
+            case "Updating", "Connecting": return palette.blue
+            default: return palette.amber
+            }
+        }()
+
+        return HStack(spacing: 6) {
             Menu {
                 ForEach(MainView.allCases) { item in
                     Button {
@@ -1000,14 +1132,20 @@ struct KelvinPanel: View {
             } label: {
                 HStack(spacing: 4) {
                     Text(navigation.view.title)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
                 }
                 .font(.ui(12, .semibold))
                 .foregroundStyle(palette.blue)
-                .padding(.vertical, 3)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(hoveringViewMenu ? palette.hoverFill : Color.clear)
+                }
                 .contentShape(Rectangle())
             }
+            .onHover { hoveringViewMenu = $0 }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
@@ -1015,10 +1153,15 @@ struct KelvinPanel: View {
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 6, height: 6)
                 Text(snapshot.status).lineLimit(1)
                 if snapshot.updated > 0 {
-                    Text("· \(KelvinFormat.age(now - snapshot.updated))").lineLimit(1)
+                    Text("· \(KelvinFormat.age(now - snapshot.updated))")
+                        .monospacedDigit()
+                        .lineLimit(1)
                 }
             }
             .font(.ui(11))
@@ -1032,10 +1175,14 @@ struct KelvinPanel: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(
                         snapshot.status == "Updating"
-                            ? palette.muted.opacity(0.45)
-                            : (hoveringRefresh ? palette.blue : palette.muted)
+                            ? palette.blue.opacity(0.65)
+                            : (hoveringRefresh ? palette.text : palette.muted)
                     )
                     .frame(width: 24, height: 24)
+                    .background {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(hoveringRefresh ? palette.hoverFill : Color.clear)
+                    }
                     .contentShape(Rectangle())
             }
             .onHover { hoveringRefresh = $0 }
@@ -1055,19 +1202,27 @@ struct KelvinPanel: View {
                 Image(systemName: preferences.showingSettings ? "gearshape.fill" : "gearshape")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(
-                        preferences.showingSettings || hoveringSettings ? palette.blue : palette.muted
+                        preferences.showingSettings
+                            ? palette.blue
+                            : (hoveringSettings ? palette.text : palette.muted)
                     )
                     .frame(width: 24, height: 24)
+                    .background {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(preferences.showingSettings
+                                  ? palette.blue.opacity(palette.dark ? 0.16 : 0.10)
+                                  : (hoveringSettings ? palette.hoverFill : Color.clear))
+                    }
                     .contentShape(Rectangle())
             }
             .onHover { hoveringSettings = $0 }
             .accessibilityLabel("Settings")
             .help("Settings (⌘,)")
         }
-        .frame(height: 28)
+        .frame(height: 30)
         .padding(.top, 6)
         .overlay(alignment: .top) {
-            palette.muted.opacity(0.16).frame(height: 1)
+            palette.hairline.frame(height: 0.75)
         }
     }
 
@@ -1086,170 +1241,245 @@ struct KelvinPanel: View {
             }
             return list
         }()
+        let widgetBinding = Binding<Bool>(
+            get: { preferences.desktopWidgetVisible },
+            set: { next in
+                preferences.desktopWidgetVisible = next
+                preferences.onDesktopWidgetToggled?(next)
+            }
+        )
+        let loginBinding = Binding<Bool>(
+            get: { preferences.loginStatus == .enabled },
+            set: { _ in preferences.onLoginToggled?() }
+        )
+
         HStack {
-            Button("Back") { preferences.showingSettings = false }
-                .foregroundStyle(palette.blue)
-            Spacer()
-            Text("Settings").font(.heading(16))
-            Spacer()
-            Button("Quit") { NSApp.terminate(nil) }
+            Button {
+                preferences.showingSettings = false
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Back")
+                }
                 .font(.ui(12, .semibold))
-                .foregroundStyle(palette.muted)
+                .foregroundStyle(palette.blue)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(hoveringBack ? palette.hoverFill : Color.clear)
+                }
+                .contentShape(Rectangle())
+            }
+            .onHover { hoveringBack = $0 }
+            Spacer()
+            Text("Settings").font(.heading(15.5))
+            Spacer()
+            Button {
+                NSApp.terminate(nil)
+            } label: {
+                Text("Quit")
+                    .font(.ui(12, .semibold))
+                    .foregroundStyle(hoveringQuit ? palette.text : palette.muted)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(hoveringQuit ? palette.hoverFill : Color.clear)
+                    }
+                    .contentShape(Rectangle())
+            }
+            .onHover { hoveringQuit = $0 }
         }
         .frame(height: 32)
-        .background(alignment: .bottom) { palette.muted.opacity(0.2).frame(height: 1) }
+        .overlay(alignment: .bottom) { palette.hairline.frame(height: 0.75) }
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 14) {
+                // Menu bar section (native grouped form)
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Menu bar limits provider").font(.ui(12, .semibold)).foregroundStyle(palette.muted)
-                        Spacer()
-                        if !preferences.menuBarMode.isLimitsMode {
-                            Button("Use limit bars") {
-                                preferences.setMenuBarMode(.barsAllSessions)
-                            }
-                            .font(.ui(11, .semibold))
-                            .foregroundStyle(palette.blue)
-                        } else {
-                            menuBarPreviewBadge(preview)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                providerChip(
-                                    label: "Auto",
-                                    accent: palette.blue,
-                                    active: preferences.menuBarProviders.isEmpty
-                                ) {
-                                    preferences.setMenuBarProviders([])
-                                }
-                                ForEach(availableProviders, id: \.self) { name in
-                                    let active = preferences.isMenuBarProviderSelected(name)
-                                    providerChip(
-                                        label: name,
-                                        accent: palette.category(name),
-                                        active: active
-                                    ) {
-                                        if !preferences.menuBarMode.isLimitsMode {
-                                            preferences.setMenuBarMode(.barsAllSessions)
-                                        }
-                                        preferences.toggleMenuBarProvider(name)
-                                    }
-                                }
-                            }
-                        }
-                        Text(MenuBarRenderer.providerSummary(
-                            providers: preferences.menuBarProviders,
-                            snapshot: snapshot,
-                            mode: preferences.menuBarMode
-                        ))
-                        .font(.ui(11))
-                        .foregroundStyle(palette.muted)
-                        .lineLimit(2)
-                    }
-                    .padding(scheme == .dark ? 10 : 8)
-                    .background {
-                        RoundedRectangle(cornerRadius: scheme == .dark ? 10 : 0)
-                            .fill(scheme == .dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Menu bar display").font(.ui(12, .semibold)).foregroundStyle(palette.muted)
+                        Text("Menu bar").font(.ui(11.5, .semibold)).foregroundStyle(palette.muted)
                         Spacer()
                         menuBarPreviewBadge(preview)
                     }
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(MenuBarMode.Group.allCases, id: \.self) { group in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(group.rawValue)
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 8) {
+                            Text("Display")
+                                .font(.ui(12.5, .medium))
+                                .foregroundStyle(palette.text)
+                            Spacer(minLength: 4)
+                            Menu {
+                                ForEach(MenuBarMode.Group.allCases, id: \.self) { group in
+                                    Section(group.rawValue) {
+                                        ForEach(MenuBarMode.allCases.filter { $0.group == group }) { mode in
+                                            Button {
+                                                preferences.setMenuBarMode(mode)
+                                            } label: {
+                                                if preferences.menuBarMode == mode {
+                                                    Label(mode.title, systemImage: "checkmark")
+                                                } else {
+                                                    Text(mode.title)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(preferences.menuBarMode.shortTitle)
+                                        .font(.ui(12, .medium))
+                                        .foregroundStyle(palette.text)
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(palette.muted)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(palette.dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05))
+                                }
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(palette.cardStroke, lineWidth: 0.5)
+                                }
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                        }
+                        .padding(.vertical, 8)
+
+                        palette.hairline.frame(height: 0.5)
+
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Text("Limits provider")
+                                    .font(.ui(12.5, .medium))
+                                    .foregroundStyle(palette.text)
+                                Spacer()
+                                if !preferences.menuBarMode.isLimitsMode {
+                                    Button("Use limit bars") {
+                                        preferences.setMenuBarMode(.barsAllSessions)
+                                    }
                                     .font(.ui(11, .semibold))
-                                    .foregroundStyle(palette.muted)
-                                    .padding(.top, 2)
-                                ForEach(MenuBarMode.allCases.filter { $0.group == group }) { mode in
-                                    let active = preferences.menuBarMode == mode
-                                    Button {
-                                        preferences.setMenuBarMode(mode)
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            Circle()
-                                                .fill(active ? palette.blue : palette.muted.opacity(0.28))
-                                                .frame(width: 6, height: 6)
-                                            Text(mode.title)
-                                                .font(.ui(12, active ? .semibold : .medium))
-                                                .foregroundStyle(active ? palette.text : palette.muted)
-                                                .lineLimit(1)
-                                            Spacer(minLength: 4)
-                                            if active {
-                                                Text("Active")
-                                                    .font(.ui(10, .semibold))
-                                                    .foregroundStyle(palette.blue)
+                                    .foregroundStyle(palette.blue)
+                                }
+                            }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    providerChip(
+                                        label: "Auto",
+                                        accent: palette.blue,
+                                        active: preferences.menuBarProviders.isEmpty
+                                    ) {
+                                        preferences.setMenuBarProviders([])
+                                    }
+                                    ForEach(availableProviders, id: \.self) { name in
+                                        let active = preferences.isMenuBarProviderSelected(name)
+                                        providerChip(
+                                            label: name,
+                                            accent: palette.category(name),
+                                            active: active
+                                        ) {
+                                            if !preferences.menuBarMode.isLimitsMode {
+                                                preferences.setMenuBarMode(.barsAllSessions)
                                             }
+                                            preferences.toggleMenuBarProvider(name)
                                         }
-                                        .padding(.vertical, 4)
-                                        .padding(.horizontal, 6)
-                                        .background {
-                                            if active {
-                                                RoundedRectangle(cornerRadius: scheme == .dark ? 6 : 0)
-                                                    .fill(palette.blue.opacity(scheme == .dark ? 0.14 : 0.08))
-                                            }
-                                        }
-                                        .contentShape(Rectangle())
                                     }
                                 }
                             }
+                            Text(MenuBarRenderer.providerSummary(
+                                providers: preferences.menuBarProviders,
+                                snapshot: snapshot,
+                                mode: preferences.menuBarMode
+                            ))
+                            .font(.ui(11))
+                            .foregroundStyle(palette.muted)
+                            .lineLimit(2)
                         }
+                        .padding(.vertical, 8)
                     }
-                    .padding(scheme == .dark ? 10 : 8)
+                    .padding(.horizontal, 11)
                     .background {
-                        RoundedRectangle(cornerRadius: scheme == .dark ? 10 : 0)
-                            .fill(scheme == .dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+                        RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                            .fill(palette.cardFill)
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                            .strokeBorder(palette.cardStroke, lineWidth: 0.5)
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("App & window").font(.ui(12, .semibold)).foregroundStyle(palette.muted)
+                // General switches (native macOS Toggle switches)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("General").font(.ui(11.5, .semibold)).foregroundStyle(palette.muted)
                     VStack(spacing: 0) {
-                        settingsToggleRow(
-                            title: "Desktop widget",
-                            detail: preferences.desktopWidgetVisible ? "Visible" : "Hidden",
-                            active: preferences.desktopWidgetVisible
-                        ) {
-                            let next = !preferences.desktopWidgetVisible
-                            preferences.desktopWidgetVisible = next
-                            preferences.onDesktopWidgetToggled?(next)
+                        HStack {
+                            Text("Desktop widget")
+                                .font(.ui(12.5, .medium))
+                                .foregroundStyle(palette.text)
+                            Spacer()
+                            Toggle("", isOn: widgetBinding)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
                         }
-                        Divider().opacity(0.18)
-                        let loginLabel = preferences.loginStatus == .enabled ? "Enabled"
-                            : preferences.loginStatus == .requiresApproval ? "Approve…" : "Off"
-                        settingsToggleRow(
-                            title: "Open at login",
-                            detail: loginLabel,
-                            active: preferences.loginStatus == .enabled
-                        ) {
-                            preferences.onLoginToggled?()
+                        .padding(.vertical, 7)
+
+                        palette.hairline.frame(height: 0.5)
+
+                        HStack {
+                            Text("Open at login")
+                                .font(.ui(12.5, .medium))
+                                .foregroundStyle(palette.text)
+                            Spacer()
+                            if preferences.loginStatus == .requiresApproval {
+                                Button("Approve in System Settings…") {
+                                    preferences.onLoginToggled?()
+                                }
+                                .font(.ui(11, .semibold))
+                                .foregroundStyle(palette.blue)
+                            } else {
+                                Toggle("", isOn: loginBinding)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                            }
                         }
+                        .padding(.vertical, 7)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 11)
                     .background {
-                        RoundedRectangle(cornerRadius: scheme == .dark ? 10 : 0)
-                            .fill(scheme == .dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+                        RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                            .fill(palette.cardFill)
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                            .strokeBorder(palette.cardStroke, lineWidth: 0.5)
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
+                // Sync & Configuration
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Sync & configuration").font(.ui(12, .semibold)).foregroundStyle(palette.muted)
+                        Text("Sync & configuration").font(.ui(11.5, .semibold)).foregroundStyle(palette.muted)
                         Spacer()
-                        Button("Open settings.json") {
+                        Button {
                             preferences.openSettingsFile()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "folder")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                Text("Reveal in Finder")
+                            }
+                            .font(.ui(11, .semibold))
+                            .foregroundStyle(palette.blue)
                         }
-                        .font(.ui(11, .semibold))
-                        .foregroundStyle(palette.blue)
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         configRow("Mode", preferences.syncSummary.hubMode)
@@ -1261,12 +1491,31 @@ struct KelvinPanel: View {
                         configRow("Quotas", preferences.syncSummary.limitProviders)
                         configRow("Quota cadence", "\(preferences.syncSummary.limitsRefreshMinutes)m")
                     }
-                    .padding(10)
+                    .padding(11)
                     .background {
-                        RoundedRectangle(cornerRadius: scheme == .dark ? 10 : 0)
-                            .fill(scheme == .dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+                        RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                            .fill(palette.cardFill)
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                            .strokeBorder(palette.cardStroke, lineWidth: 0.5)
                     }
                 }
+
+                // Shortcuts legend
+                HStack(spacing: 8) {
+                    Text("⌘1–7 Views")
+                    Text("·")
+                    Text("⌘[ / ⌘] Period")
+                    Text("·")
+                    Text("⌘R Refresh")
+                    Text("·")
+                    Text("⌘, Settings")
+                }
+                .font(.ui(10.5))
+                .foregroundStyle(palette.muted.opacity(0.85))
+                .frame(maxWidth: .infinity)
+                .padding(.top, 2)
             }
             .padding(.vertical, 12)
         }
@@ -1291,7 +1540,7 @@ struct KelvinPanel: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background {
-            RoundedRectangle(cornerRadius: scheme == .dark ? 6 : 0)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
         }
     }
@@ -1351,13 +1600,13 @@ struct KelvinPanel: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background {
-                RoundedRectangle(cornerRadius: scheme == .dark ? 7 : 4)
-                    .fill(active ? accent.opacity(scheme == .dark ? 0.18 : 0.12) : (scheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.04)))
+                RoundedRectangle(cornerRadius: palette.controlRadius, style: .continuous)
+                    .fill(active ? accent.opacity(scheme == .dark ? 0.18 : 0.12) : (scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045)))
             }
             .overlay {
                 if active {
-                    RoundedRectangle(cornerRadius: scheme == .dark ? 7 : 4)
-                        .strokeBorder(accent.opacity(scheme == .dark ? 0.45 : 0.35), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: palette.controlRadius, style: .continuous)
+                        .strokeBorder(accent.opacity(scheme == .dark ? 0.45 : 0.35), lineWidth: 0.75)
                 }
             }
             .contentShape(Rectangle())
@@ -1707,10 +1956,14 @@ private struct ProviderDetailView: View {
                     .id("detail-daily/\(account.id)/\(activeWindow.id)")
             }
         }
-        .padding(palette.dark ? 11 : 9)
+        .padding(11)
         .background {
-            RoundedRectangle(cornerRadius: palette.dark ? 10 : 6)
-                .fill(palette.dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+            RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                .fill(palette.cardFill)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                .strokeBorder(palette.cardStroke, lineWidth: 0.5)
         }
     }
 
@@ -1761,20 +2014,26 @@ private struct ProviderDetailView: View {
                 .lineLimit(1)
             Text(KelvinFormat.usd(cost))
                 .font(.ui(14, .semibold))
+                .monospacedDigit()
                 .foregroundStyle(palette.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Text("\(KelvinFormat.compact(tokens)) tok")
                 .font(.ui(10))
+                .monospacedDigit()
                 .foregroundStyle(palette.muted)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
         .background {
-            RoundedRectangle(cornerRadius: palette.dark ? 8 : 5)
-                .fill(palette.dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+            RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                .fill(palette.cardFill)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                .strokeBorder(palette.cardStroke, lineWidth: 0.5)
         }
     }
 
@@ -1828,8 +2087,12 @@ private struct ProviderDetailView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
             .background {
-                RoundedRectangle(cornerRadius: palette.dark ? 8 : 5)
-                    .fill(palette.dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+                RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                    .fill(palette.cardFill)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                    .strokeBorder(palette.cardStroke, lineWidth: 0.5)
             }
         }
     }
@@ -1888,13 +2151,17 @@ private struct ProviderDetailView: View {
             Circle().fill(color).frame(width: 6, height: 6)
             Text(label).font(.ui(11)).foregroundStyle(palette.muted)
             Spacer(minLength: 2)
-            Text(KelvinFormat.compact(tokens)).font(.ui(11, .semibold)).foregroundStyle(palette.text)
+            Text(KelvinFormat.compact(tokens)).font(.ui(11, .semibold)).monospacedDigit().foregroundStyle(palette.text)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.vertical, 6)
         .background {
-            RoundedRectangle(cornerRadius: palette.dark ? 7 : 4)
-                .fill(palette.dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+            RoundedRectangle(cornerRadius: palette.controlRadius, style: .continuous)
+                .fill(palette.cardFill)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: palette.controlRadius, style: .continuous)
+                .strokeBorder(palette.cardStroke, lineWidth: 0.5)
         }
     }
 
@@ -1942,7 +2209,7 @@ struct QuotaSidePopoutView: View {
     private var palette: Palette { Palette(scheme: scheme) }
 
     var body: some View {
-        let cardRadius: CGFloat = scheme == .dark ? 14 : 10
+        let cardRadius: CGFloat = palette.radius
         Group {
             if let accountID = state.accountID,
                let account = state.snapshot.accounts.first(where: { $0.id == accountID }),
@@ -1957,13 +2224,10 @@ struct QuotaSidePopoutView: View {
         }
         .frame(width: 320, height: 430, alignment: .topLeading)
         .background(palette.background)
-        .clipShape(RoundedRectangle(cornerRadius: cardRadius))
+        .clipShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: cardRadius)
-                .strokeBorder(
-                    scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.09),
-                    lineWidth: 1
-                )
+            RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                .strokeBorder(palette.windowBorder, lineWidth: 0.75)
         }
         .foregroundStyle(palette.text)
         .font(.ui())
@@ -2024,27 +2288,43 @@ struct QuotaSidePopoutView: View {
     }
 
     @ViewBuilder private func windowTabBar(account: Account, selectedID: String) -> some View {
-        let tabRow = HStack(spacing: 0) {
+        let tabRow = HStack(spacing: 2) {
             ForEach(account.windows) { window in
                 let active = window.id == selectedID
                 Button {
-                    state.selectedWindowID = window.id
+                    withAnimation(.snappy(duration: 0.16, extraBounce: 0)) {
+                        state.selectedWindowID = window.id
+                    }
                 } label: {
                     Text(window.name)
-                        .font(.ui(12, .semibold))
+                        .font(.ui(11.5, active ? .semibold : .medium))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .foregroundStyle(active ? palette.blue : palette.muted)
-                        .frame(maxWidth: .infinity, minHeight: 26)
-                        .overlay(alignment: .bottom) {
+                        .foregroundStyle(active ? palette.text : palette.muted)
+                        .frame(maxWidth: .infinity, minHeight: 22)
+                        .background {
                             if active {
-                                palette.blue.frame(height: 2)
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(palette.dark ? Color.white.opacity(0.14) : Color.white)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(
+                                                palette.dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
+                                                lineWidth: 0.5
+                                            )
+                                    }
+                                    .shadow(color: Color.black.opacity(palette.dark ? 0.20 : 0.07), radius: 1.2, y: 0.5)
                             }
                         }
                         .contentShape(Rectangle())
                 }
                 .accessibilityAddTraits(active ? .isSelected : [])
             }
+        }
+        .padding(2)
+        .background {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(palette.dark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
         }
 
         Group {
@@ -2056,10 +2336,7 @@ struct QuotaSidePopoutView: View {
                 tabRow
             }
         }
-        .frame(height: 26)
-        .overlay(alignment: .bottom) {
-            palette.muted.opacity(0.18).frame(height: 1)
-        }
+        .frame(height: 28)
     }
 
     @ViewBuilder private func footerLine(account: Account, quota: Quota, now: Int64) -> some View {
@@ -2746,17 +3023,27 @@ private struct TrendsView: View {
             ForEach(options, id: \.self) { option in
                 let active = option == selected
                 Button {
-                    choose(option)
+                    withAnimation(.snappy(duration: 0.16, extraBounce: 0)) {
+                        choose(option)
+                    }
                 } label: {
                     Text(option.rawValue)
-                        .font(.ui(11, .semibold))
-                        .foregroundStyle(active ? palette.blue : palette.muted)
+                        .font(.ui(11, active ? .semibold : .medium))
+                        .foregroundStyle(active ? palette.text : palette.muted)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background {
                             if active {
-                                RoundedRectangle(cornerRadius: palette.dark ? 5 : 3)
-                                    .fill(palette.blue.opacity(palette.dark ? 0.16 : 0.10))
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(palette.dark ? Color.white.opacity(0.14) : Color.white)
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(
+                                                palette.dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
+                                                lineWidth: 0.5
+                                            )
+                                    }
+                                    .shadow(color: Color.black.opacity(palette.dark ? 0.20 : 0.07), radius: 1.2, y: 0.5)
                             }
                         }
                         .contentShape(Rectangle())
@@ -2765,8 +3052,8 @@ private struct TrendsView: View {
         }
         .padding(2)
         .background {
-            RoundedRectangle(cornerRadius: palette.dark ? 7 : 4)
-                .fill(palette.dark ? Color.white.opacity(0.045) : Color.black.opacity(0.04))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(palette.dark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
         }
     }
 
@@ -2778,16 +3065,21 @@ private struct TrendsView: View {
                 .lineLimit(1)
             Text(value)
                 .font(.ui(14, .semibold))
+                .monospacedDigit()
                 .foregroundStyle(palette.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(.vertical, 8)
         .background {
-            RoundedRectangle(cornerRadius: palette.dark ? 8 : 5)
-                .fill(palette.dark ? Color.white.opacity(0.042) : Color.black.opacity(0.03))
+            RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                .fill(palette.cardFill)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                .strokeBorder(palette.cardStroke, lineWidth: 0.5)
         }
     }
 }
@@ -2855,11 +3147,12 @@ struct KelvinWidget: View {
                     Text("· \(snapshot.status)").foregroundStyle(palette.amber).lineLimit(1)
                 }
                 Spacer()
-                if let period = snapshot.periods.first { Text(KelvinFormat.usd(period.cost)) }
+                if let period = snapshot.periods.first { Text(KelvinFormat.usd(period.cost)).monospacedDigit() }
             }
             .font(.ui(12, .semibold)).foregroundStyle(palette.muted)
             Text(groupedTokens ?? "—")
                 .font(.ui(28, .semibold))
+                .monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6)
                 .accessibilityLabel("Tokens · \(day)")
                 .accessibilityValue(groupedTokens ?? "Unavailable")
@@ -2874,7 +3167,7 @@ struct KelvinWidget: View {
                         HStack {
                             Text(row.name).lineLimit(1)
                             Spacer()
-                            Text(row.value).font(.ui(12, .bold)).lineLimit(1).layoutPriority(1)
+                            Text(row.value).font(.ui(12, .bold)).monospacedDigit().lineLimit(1).layoutPriority(1)
                         }
                         if let fraction = row.fraction {
                             Meter(fraction: fraction, color: row.color, pace: row.pace)
@@ -2889,6 +3182,10 @@ struct KelvinWidget: View {
         .padding(.vertical, 13).padding(.horizontal, 16)
         .frame(width: 324, height: 184)
         .background(palette.background)
-        .clipShape(RoundedRectangle(cornerRadius: palette.radius))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(palette.windowBorder, lineWidth: 0.75)
+        }
     }
 }

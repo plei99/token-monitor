@@ -149,6 +149,16 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
                 self.hoverState.hideImmediately()
             }
         }
+        shell.onStepPeriod = { [weak self] delta in
+            guard let self else { return }
+            self.preferences.showingSettings = false
+            self.navigation.stepPeriod(delta)
+        }
+        shell.onEscapeSettings = { [weak self] in
+            guard let self, self.preferences.showingSettings else { return false }
+            self.preferences.showingSettings = false
+            return true
+        }
         shell.onPanelVisibilityChanged = { [weak self] visible in
             self?.setPanelVisible(visible)
         }

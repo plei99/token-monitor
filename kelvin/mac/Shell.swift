@@ -31,6 +31,8 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     var onPopoutVisibilityChanged: ((Bool) -> Void)?
     var onSideHistoryDismissed: (() -> Void)?
     var onSelectView: ((MainView) -> Void)?
+    var onStepPeriod: ((Int) -> Void)?
+    var onEscapeSettings: (() -> Bool)?
     var currentMenuBarMode: (() -> MenuBarMode)?
     var onSelectMenuBarMode: ((MenuBarMode) -> Void)?
     var currentMenuBarProviders: (() -> [String])?
@@ -43,7 +45,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     private var desktopVisible: Bool { desktop?.isVisible == true }
 
     init(panel: AnyView, widget: AnyView, popout: AnyView, sideHistory: AnyView, refresh: @escaping () -> Void) {
-        self.panel = MenuPanel(view: panel, size: NSSize(width: 360, height: 590))
+        self.panel = MenuPanel(view: panel, size: NSSize(width: 360, height: 590), cornerRadius: 14, material: .popover)
         self.widgetView = widget
         self.popoutView = popout
         self.sideHistoryView = sideHistory
@@ -56,7 +58,13 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         self.panel.refresh = refresh
         self.panel.onOpenSettings = { [weak self] in self?.openSettings() }
         self.panel.onDismiss = { [weak self] in self?.dismiss() }
+        self.panel.onEscape = { [weak self] in
+            guard let self else { return }
+            if self.onEscapeSettings?() == true { return }
+            self.dismiss()
+        }
         self.panel.onSelectView = { [weak self] view in self?.onSelectView?(view) }
+        self.panel.onStepPeriod = { [weak self] delta in self?.onStepPeriod?(delta) }
         self.panel.alphaValue = 0
         self.panel.ignoresMouseEvents = true
         self.panel.allowKey = false
@@ -72,6 +80,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
             button.target = self
             button.action = #selector(pressed)
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            button.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
             button.toolTip = "Token Monitor · Right-click for options"
             button.setAccessibilityHelp("Show usage. Control-click for options.")
             button.setAccessibilityCustomActions([
@@ -189,7 +198,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         }
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         panel.position(x: anchor.midX - panel.frame.width / 2,
-                       y: anchor.minY - panel.frame.height - 4, on: screen)
+                       y: anchor.minY - panel.frame.height - 6, on: screen)
     }
 
     @objc private func dismiss() {
@@ -252,7 +261,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
 
     private func ensureSidePanel() -> SideHistoryPanel {
         if let sidePanel { return sidePanel }
-        let panel = SideHistoryPanel(view: sideHistoryView, size: NSSize(width: 320, height: 430))
+        let panel = SideHistoryPanel(view: sideHistoryView, size: NSSize(width: 320, height: 430), cornerRadius: 14, material: .popover)
         panel.title = "Quota History"
         panel.level = .popUpMenu
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
@@ -316,6 +325,12 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         window.onSelectView = { [weak self] view in
             self?.onSelectView?(view)
         }
+        window.onStepPeriod = { [weak self] delta in
+            self?.onStepPeriod?(delta)
+        }
+        window.onEscapeSettings = { [weak self] in
+            self?.onEscapeSettings?() ?? false
+        }
         popout = window
         return window
     }
@@ -345,7 +360,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
 
     private func ensureDesktop() -> DesktopPanel {
         if let desktop { return desktop }
-        let panel = DesktopPanel(view: widgetView, size: NSSize(width: 324, height: 184))
+        let panel = DesktopPanel(view: widgetView, size: NSSize(width: 324, height: 184), cornerRadius: 16, material: .hudWindow)
         panel.title = "Token Monitor widget"
         panel.level = .init(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
@@ -497,8 +512,34 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     }
 }
 
+private func makeVibrantContainer(
+    hosting view: AnyView,
+    size: NSSize,
+    material: NSVisualEffectView.Material,
+    state: NSVisualEffectView.State,
+    cornerRadius: CGFloat
+) -> NSVisualEffectView {
+    let effect = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+    effect.material = material
+    effect.blendingMode = .behindWindow
+    effect.state = state
+    effect.autoresizingMask = [.width, .height]
+    if cornerRadius > 0 {
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = cornerRadius
+        effect.layer?.cornerCurve = .continuous
+        effect.layer?.masksToBounds = true
+    }
+    let host = NSHostingView(rootView: view)
+    host.sizingOptions = []
+    host.frame = effect.bounds
+    host.autoresizingMask = [.width, .height]
+    effect.addSubview(host)
+    return effect
+}
+
 private class HostedPanel: NSPanel {
-    init(view: AnyView, size: NSSize) {
+    init(view: AnyView, size: NSSize, cornerRadius: CGFloat = 14, material: NSVisualEffectView.Material = .popover) {
         super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isReleasedWhenClosed = false
@@ -508,9 +549,13 @@ private class HostedPanel: NSPanel {
         hidesOnDeactivate = false
         isExcludedFromWindowsMenu = true
         animationBehavior = .none
-        let host = NSHostingView(rootView: view)
-        host.sizingOptions = []
-        contentView = host
+        contentView = makeVibrantContainer(
+            hosting: view,
+            size: size,
+            material: material,
+            state: .active,
+            cornerRadius: cornerRadius
+        )
     }
 
     func position(x: CGFloat, y: CGFloat, on screen: NSScreen) {
@@ -529,7 +574,9 @@ private final class MenuPanel: HostedPanel {
     var refresh: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onDismiss: (() -> Void)?
+    var onEscape: (() -> Void)?
     var onSelectView: ((MainView) -> Void)?
+    var onStepPeriod: ((Int) -> Void)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
@@ -539,6 +586,8 @@ private final class MenuPanel: HostedPanel {
                 return true
             }
             switch chars {
+            case "[": onStepPeriod?(-1)
+            case "]": onStepPeriod?(1)
             case "r": refresh?()
             case ",": onOpenSettings?()
             case "w": onDismiss?()
@@ -550,15 +599,17 @@ private final class MenuPanel: HostedPanel {
         return super.performKeyEquivalent(with: event)
     }
 
-    override func cancelOperation(_ sender: Any?) { onDismiss?() }
+    override func cancelOperation(_ sender: Any?) {
+        if let onEscape { onEscape() } else { onDismiss?() }
+    }
 }
 
 private final class SideHistoryPanel: HostedPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    override init(view: AnyView, size: NSSize) {
-        super.init(view: view, size: size)
+    override init(view: AnyView, size: NSSize, cornerRadius: CGFloat = 14, material: NSVisualEffectView.Material = .popover) {
+        super.init(view: view, size: size, cornerRadius: cornerRadius, material: material)
         acceptsMouseMovedEvents = true
     }
 }
@@ -584,6 +635,8 @@ private final class PopoutWindow: NSWindow {
     var refresh: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onSelectView: ((MainView) -> Void)?
+    var onStepPeriod: ((Int) -> Void)?
+    var onEscapeSettings: (() -> Bool)?
 
     init(view: AnyView, size: NSSize) {
         super.init(
@@ -595,13 +648,18 @@ private final class PopoutWindow: NSWindow {
         isReleasedWhenClosed = false
         titlebarAppearsTransparent = true
         titleVisibility = .hidden
+        titlebarSeparatorStyle = .none
         isMovableByWindowBackground = true
         hasShadow = true
         acceptsMouseMovedEvents = true
         minSize = NSSize(width: 340, height: 480)
-        let host = NSHostingView(rootView: view)
-        host.sizingOptions = []
-        contentView = host
+        contentView = makeVibrantContainer(
+            hosting: view,
+            size: size,
+            material: .windowBackground,
+            state: .followsWindowActiveState,
+            cornerRadius: 0
+        )
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -612,6 +670,8 @@ private final class PopoutWindow: NSWindow {
                 return true
             }
             switch chars {
+            case "[": onStepPeriod?(-1)
+            case "]": onStepPeriod?(1)
             case "r": refresh?()
             case ",": onOpenSettings?()
             case "w": performClose(nil)
@@ -621,5 +681,9 @@ private final class PopoutWindow: NSWindow {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        _ = onEscapeSettings?()
     }
 }
