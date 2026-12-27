@@ -197,6 +197,9 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
             self.preferences.refreshRuntimeInfo()
             self.preferences.showingSettings = true
         }
+        shell.onImportHistory = { [weak self] in
+            self?.runImportHistory()
+        }
         shell.onLoginStatusChanged = { [weak self] in
             self?.preferences.refreshRuntimeInfo()
         }
@@ -211,6 +214,9 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
         }
         preferences.onLoginToggled = { [weak self] in
             self?.shell?.toggleLogin()
+        }
+        preferences.onImportHistory = { [weak self] in
+            self?.runImportHistory()
         }
         self.shell = shell
         shell.show()
@@ -240,6 +246,21 @@ private final class MenuHost: NSObject, NSApplicationDelegate {
                                      now: Int64(Date().timeIntervalSince1970))
         }
         startDaemon()
+    }
+
+    private func runImportHistory() {
+        guard !preferences.isImporting else { return }
+        preferences.isImporting = true
+        preferences.importStatus = "Importing…"
+        let snap = latestSnapshot
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let report = QuotaImporter.importAll(currentSnapshot: snap, triggerRefresh: true)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.preferences.isImporting = false
+                self.preferences.importStatus = report.summary
+            }
+        }
     }
 
     private func setStatus(_ status: String) {
@@ -438,6 +459,12 @@ struct Kelvin {
     @MainActor static func main() throws {
         umask(0o077)
         let args = CommandLine.arguments
+        if args.contains("--import-history") {
+            try Storage.prepare()
+            let report = QuotaImporter.importAll(currentSnapshot: Storage.current(), triggerRefresh: true)
+            print(report.summary)
+            exit(0)
+        }
         if args.contains("--inspect") || args.contains("--daemon") || args.contains("--once") {
             if !args.contains("--inspect") { try Storage.prepare() }
             let status = kelvin_daemon(args.contains("--daemon") && !args.contains("--inspect") ? 0 : 1)

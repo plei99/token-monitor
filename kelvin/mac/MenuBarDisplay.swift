@@ -584,11 +584,14 @@ final class PreferencesStore: ObservableObject {
     @Published var loginStatus: SMAppService.Status
     @Published var syncSummary = SyncSummary()
     @Published var showingSettings = false
+    @Published var importStatus: String? = nil
+    @Published var isImporting = false
 
     var onMenuBarModeChanged: ((MenuBarMode) -> Void)?
     var onMenuBarProvidersChanged: (([String]) -> Void)?
     var onDesktopWidgetToggled: ((Bool) -> Void)?
     var onLoginToggled: (() -> Void)?
+    var onImportHistory: (() -> Void)?
 
     private static func normalizeProviders(_ raw: [String]) -> [String] {
         var seen = Set<String>()

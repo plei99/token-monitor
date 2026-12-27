@@ -55,6 +55,8 @@ final class Runtime {
     private var lastOwnHistoryDay: String?
     private var cachedHistory: TrendHistory?
     private var cachedPerClientHistory: [String: [DailyUsagePoint]] = [:]
+    private var quotaHistoryStamp: FileStamp?
+    private var cachedQuotaHistory: QuotaHistoryStore?
     private var remoteReady = false
     private var projectionDirty = true
     private var nextExpiry: Int64 = 0
@@ -355,6 +357,14 @@ final class Runtime {
         }
     }
 
+    private func reloadQuotaHistoryIfNeeded() {
+        let stamp = FileStamp(Storage.quotaHistory)
+        guard stamp != quotaHistoryStamp else { return }
+        quotaHistoryStamp = stamp
+        cachedQuotaHistory = stamp == nil ? nil : QuotaHistoryStore.load(from: Storage.quotaHistory)
+        projectionDirty = true
+    }
+
     private func accumulateUsage(_ accounts: inout [Account], now: Int64) {
         guard !accounts.isEmpty else { return }
         let calendar = Calendar(identifier: .gregorian)
@@ -363,26 +373,116 @@ final class Runtime {
         let today = date.formatted(format)
         guard let start = calendar.date(byAdding: .day, value: -13, to: date) else { return }
         let oldest = start.formatted(format)
+        let cutoff30 = (calendar.date(byAdding: .day, value: -29, to: date) ?? start).formatted(format)
+        var store = cachedQuotaHistory
+        var storeChanged = false
+
         for i in accounts.indices {
             let previous = current.accounts.first { $0.id == accounts[i].id }
+            let providerKey = accounts[i].id.split(separator: ":").first.map { String($0).lowercased() }
+                ?? accounts[i].name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             for j in accounts[i].windows.indices {
                 let quota = accounts[i].windows[j]
                 let old = previous?.windows.first { $0.name == quota.name }
-                var days = (old?.dailyUsage ?? []).filter { oldest <= $0.day && $0.day <= today }
-                // Seed the first observation just once, even if the previous
-                // snapshot predates daily accounting or comes from yesterday.
-                var used = 100 - quota.left
-                if let old, days.last?.day == today, let point = days.popLast() {
-                    used = point.used
-                    if old.reset == 0 || quota.reset == 0 || abs(old.reset - quota.reset) <= 90 {
-                        used += max(0, old.left - quota.left)
-                    } else if quota.reset > old.reset {
-                        used += max(0, 100 - quota.left)
+                let storeKey = QuotaHistoryStore.windowKey(provider: providerKey, window: quota.name)
+                let imported = store?.windows[storeKey]
+
+                // Merge imported historical samples that fall inside the current reset cycle.
+                let cycle = KelvinFormat.cycle(quota.name)
+                if let importedSamples = imported?.samples, !importedSamples.isEmpty,
+                   cycle > 0, quota.reset > cycle {
+                    let windowStart = quota.reset - cycle
+                    var byTime: [Int64: Double] = [:]
+                    for s in importedSamples where s.time >= windowStart && s.time <= now {
+                        byTime[s.time] = s.left
+                    }
+                    for s in quota.samples where s.time >= windowStart && s.time <= quota.reset {
+                        byTime[s.time] = s.left
+                    }
+                    let mergedSamples = byTime.keys.sorted().map { Sample(time: $0, left: byTime[$0] ?? quota.left) }
+                    if mergedSamples.count > quota.samples.count {
+                        accounts[i].windows[j].samples = mergedSamples
                     }
                 }
-                days.append(DailyQuotaPoint(day: today, used: (max(0, used) * 100).rounded() / 100))
-                accounts[i].windows[j].dailyUsage = days
+
+                // Merge daily usage from previous snapshot + persisted quota-history.json.
+                let hasImportedPrior = (imported?.dailyUsage.contains { $0.day < today } ?? false)
+                let hadOldPrior = (old?.dailyUsage?.contains { $0.day < today } ?? false)
+                var byDay: [String: Double] = [:]
+                for p in imported?.dailyUsage ?? [] where oldest <= p.day && p.day <= today {
+                    byDay[p.day] = max(byDay[p.day] ?? 0, p.used)
+                }
+                for p in old?.dailyUsage ?? [] where oldest <= p.day && p.day <= today {
+                    // If `old` only had a single un-imported seed day while imported history supplies prior days,
+                    // replace the over-seeded today value with the imported history + live delta since its last sample.
+                    if p.day == today && hasImportedPrior && !hadOldPrior { continue }
+                    byDay[p.day] = max(byDay[p.day] ?? 0, p.used)
+                }
+
+                var used: Double
+                if hasImportedPrior && !hadOldPrior {
+                    let baseToday = byDay[today] ?? 0
+                    let lastImported = imported?.samples.last
+                    let liveSinceImport: Double
+                    if let lastImported, lastImported.left > quota.left {
+                        liveSinceImport = lastImported.left - quota.left
+                    } else {
+                        liveSinceImport = 0
+                    }
+                    used = baseToday + liveSinceImport
+                } else if let existingToday = byDay[today] {
+                    used = existingToday
+                    if let old {
+                        if old.reset == 0 || quota.reset == 0 || abs(old.reset - quota.reset) <= 90 {
+                            used += max(0, old.left - quota.left)
+                        } else if quota.reset > old.reset {
+                            used += max(0, 100 - quota.left)
+                        }
+                    }
+                } else if hasImportedPrior {
+                    used = 0
+                    if let old {
+                        if old.reset == 0 || quota.reset == 0 || abs(old.reset - quota.reset) <= 90 {
+                            used = max(0, old.left - quota.left)
+                        } else if quota.reset > old.reset {
+                            used = max(0, 100 - quota.left)
+                        }
+                    }
+                } else {
+                    used = 100 - quota.left
+                }
+
+                let roundedToday = (max(0, used) * 100).rounded() / 100
+                byDay[today] = roundedToday
+                let mergedDays = byDay.keys.sorted().map { DailyQuotaPoint(day: $0, used: byDay[$0] ?? 0) }
+                accounts[i].windows[j].dailyUsage = mergedDays
+
+                // Keep persisted quota-history.json in sync when live deltas advance.
+                if var activeStore = store, !once, !inspection {
+                    let prevToday = activeStore.windows[storeKey]?.dailyUsage.first(where: { $0.day == today })?.used ?? -1
+                    if roundedToday > prevToday + 0.005 {
+                        let incoming = QuotaWindowHistory(
+                            dailyUsage: [DailyQuotaPoint(day: today, used: roundedToday)],
+                            samples: [Sample(time: now, left: quota.left)]
+                        )
+                        activeStore.windows[storeKey] = QuotaImporter.merge(
+                            existing: activeStore.windows[storeKey],
+                            incoming: incoming,
+                            cutoffDay: cutoff30,
+                            sampleCutoff: now - 8 * 86_400
+                        )
+                        activeStore.updatedAt = now
+                        store = activeStore
+                        storeChanged = true
+                    }
+                }
             }
+        }
+
+        if storeChanged, let store, !once, !inspection {
+            try? store.save(to: Storage.quotaHistory)
+            quotaHistoryStamp = FileStamp(Storage.quotaHistory)
+            cachedQuotaHistory = store
         }
     }
 
@@ -408,6 +508,7 @@ final class Runtime {
 
     func publish(_ status: Int32) -> Int32 {
         let now = kmClock()
+        reloadQuotaHistoryIfNeeded()
         var next = current
         next.status = [-3:"Collector busy", -2:"Scan incomplete", -1:"Offline", 0:"Local",
                        1:"Synced", 2:"Updating"][status] ?? "Connecting"

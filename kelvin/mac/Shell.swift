@@ -40,6 +40,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
     var onToggleMenuBarProvider: ((String) -> Void)?
     var onClearMenuBarProviders: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onImportHistory: (() -> Void)?
     var onLoginStatusChanged: (() -> Void)?
 
     private var desktopVisible: Bool { desktop?.isVisible == true }
@@ -416,6 +417,10 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         openSettings()
     }
 
+    @objc private func importHistoryFromMenu() {
+        onImportHistory?()
+    }
+
     @objc private func openPopoutFromMenu() {
         presentPopout()
     }
@@ -446,6 +451,7 @@ final class KelvinShell: NSObject, NSWindowDelegate {
         add("Refresh", #selector(requestRefresh), key: "r")
         add("Open Window", #selector(openPopoutFromMenu))
         add("Settings…", #selector(openSettingsFromMenu), key: ",")
+        add("Import Quota History…", #selector(importHistoryFromMenu))
         menu.addItem(.separator())
 
         let barItem = NSMenuItem(title: "Menu Bar Display", action: nil, keyEquivalent: "")

@@ -1464,6 +1464,52 @@ struct KelvinPanel: View {
                     }
                 }
 
+                // Data import
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Quota history import").font(.ui(11.5, .semibold)).foregroundStyle(palette.muted)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("CodexBar & legacy history")
+                                    .font(.ui(12.5, .medium))
+                                    .foregroundStyle(palette.text)
+                                Text(preferences.importStatus ?? "Import 14-day quota usage and pace samples")
+                                    .font(.ui(11))
+                                    .foregroundStyle(palette.muted)
+                                    .lineLimit(2)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                preferences.onImportHistory?()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "square.and.arrow.down")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text(preferences.isImporting ? "Importing…" : "Import")
+                                }
+                                .font(.ui(11.5, .semibold))
+                                .foregroundStyle(palette.blue)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(palette.blue.opacity(palette.dark ? 0.16 : 0.10))
+                                }
+                            }
+                            .disabled(preferences.isImporting)
+                        }
+                    }
+                    .padding(11)
+                    .background {
+                        RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                            .fill(palette.cardFill)
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+                            .strokeBorder(palette.cardStroke, lineWidth: 0.5)
+                    }
+                }
+
                 // Sync & Configuration
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {

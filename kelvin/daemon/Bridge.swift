@@ -32,6 +32,7 @@ enum Storage {
     static let original = support.appendingPathComponent("Token Monitor", isDirectory: true)
     static let directory = support.appendingPathComponent("Token Monitor Native", isDirectory: true)
     static let snapshot = directory.appendingPathComponent("snapshot.json")
+    static let quotaHistory = directory.appendingPathComponent("quota-history.json")
     static let refresh = directory.appendingPathComponent("refresh")
     static func prepare() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
