@@ -462,6 +462,8 @@ enum AdditionalQuotas {
         for group in groups {
             let rawName = group["name"] as? String ?? "Quota"
             let clean = rawName.filter { $0.isASCII && ($0.isLetter || $0.isNumber || " +._/-".contains($0)) }
+            let lowerName = clean.lowercased()
+            if lowerName.contains("claude") || lowerName.contains("gpt") { continue }
             let label = clean == "Gemini Models" ? "Gemini" : String(clean.prefix(25))
             for bucket in group["buckets"] as? [Object] ?? [] {
                 guard bucket["disabled"] as? Bool != true, let fraction = number(bucket["remaining_fraction"]),

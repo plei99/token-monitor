@@ -57,7 +57,9 @@ func fakeCLI(_ args: [String]) -> String? {
         return """
             {"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[
                 {"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.76},
-                      {"window":"5h","remaining_fraction":0.14,"disabled":true}]}
+                      {"window":"5h","remaining_fraction":0.14,"disabled":true}]},
+                {"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":1.0},
+                      {"window":"5h","remaining_fraction":1.0}]}
             ]}}}
             """
     default: fatalError("unexpected CLI arguments")

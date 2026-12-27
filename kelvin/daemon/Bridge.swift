@@ -160,7 +160,14 @@ enum Bridge {
                 let plan = (presentation?["planLabels"] as? Record)?[key] as? String
                     ?? item["planLabel"] as? String ?? item["plan"] as? String ?? ""
                 let normalized: [Record] = windows.compactMap { window in
-                    guard window["kind"] is String else { return nil }
+                    guard let kind = window["kind"] as? String else { return nil }
+                    if provider == "antigravity" {
+                        let label = (window["label"] as? String ?? "").lowercased()
+                        let kindLower = kind.lowercased()
+                        if label.contains("claude") || label.contains("gpt") || kindLower.contains("claude") || kindLower.contains("gpt") {
+                            return nil
+                        }
+                    }
                     var row = window.filter { ["kind","label","remainingPercent","usedPercent","metric","windowMinutes","remaining","currency"].contains($0.key) }
                     row["resetsAt"] = seconds(window["resetsAt"])
                     return row
